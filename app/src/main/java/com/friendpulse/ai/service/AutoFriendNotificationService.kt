@@ -1,5 +1,6 @@
 package com.friendpulse.ai.service
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -7,12 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import com.friendpulse.ai.FriendPulseApp
 import com.friendpulse.ai.data.ConnectedAppsCatalog
 import kotlinx.coroutines.CoroutineScope
@@ -20,11 +23,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Listens for incoming messaging notifications, extracts conversation text + RemoteInput reply
- * handles, records enabled app messages into local history, and triggers AI auto-reply orchestration.
+ * handles, guards against self-echoes / bundled multi-sender notifications / Doze throttling,
+ * records enabled app messages into local history, and triggers AI auto-reply orchestration.
  */
 class AutoFriendNotificationService : NotificationListenerService() {
 
@@ -34,7 +39,9 @@ class AutoFriendNotificationService : NotificationListenerService() {
 
     private data class ExtractedMessage(
         val contactName: String,
+        val senderName: String,
         val text: String,
+        val rawText: String,
         val isGroup: Boolean,
         val timestamp: Long,
         val replyAction: Notification.Action?
@@ -55,39 +62,80 @@ class AutoFriendNotificationService : NotificationListenerService() {
         }
 
         val extracted = extractMessagePayload(notification, sbn.postTime) ?: return
+        val sbnKey = sbn.key.orEmpty()
+        val postTime = sbn.postTime
+        val wakeLock = acquireShortWakeLock()
 
-        serviceScope.launch {
-            try {
-                val app = applicationContext as? FriendPulseApp ?: return@launch
-                val container = app.container
+        try {
+            serviceScope.launch {
+                try {
+                    val app = applicationContext as? FriendPulseApp ?: return@launch
+                    val container = app.container
 
-                val isEnabledApp = container.repository.getConnectedApps().any {
-                    it.packageName.equals(pkg, ignoreCase = true) && it.enabled
+                    val isEnabledApp = container.repository.getConnectedApps().any {
+                        it.packageName.equals(pkg, ignoreCase = true) && it.enabled
+                    }
+                    if (!isEnabledApp) return@launch
+
+                    val settings = container.settingsStore.currentSettings()
+                    val selfDisplayName = settings.userDisplayName.trim()
+                    if (selfDisplayName.isNotEmpty() &&
+                        (extracted.senderName.equals(selfDisplayName, ignoreCase = true) ||
+                            (!extracted.isGroup && extracted.contactName.equals(selfDisplayName, ignoreCase = true)))
+                    ) {
+                        return@launch
+                    }
+
+                    if (RemoteInputCache.wasRecentlySentByUs(pkg, extracted.text) ||
+                        RemoteInputCache.wasRecentlySentByUs(pkg, extracted.rawText)
+                    ) {
+                        return@launch
+                    }
+
+                    val threadId = ConnectedAppsCatalog.makeThreadId(pkg, extracted.contactName)
+                    if (isDuplicateWithinWindow(sbnKey, threadId, extracted.text)) {
+                        return@launch
+                    }
+
+                    val replyAction = extracted.replyAction
+                    if (replyAction != null) {
+                        RemoteInputCache.put(
+                            threadId = threadId,
+                            action = replyAction,
+                            sbnKey = sbnKey,
+                            postTime = postTime
+                        )
+                    }
+
+                    container.orchestrator.handleIncomingNotificationMessage(
+                        context = applicationContext,
+                        packageName = pkg,
+                        contactName = extracted.contactName,
+                        incomingText = extracted.text,
+                        isGroup = extracted.isGroup,
+                        hasReplyAction = replyAction != null,
+                        timestamp = extracted.timestamp
+                    )
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Error handling notification from $pkg", t)
+                } finally {
+                    releaseWakeLock(wakeLock)
                 }
-                if (!isEnabledApp) return@launch
-
-                val threadId = ConnectedAppsCatalog.makeThreadId(pkg, extracted.contactName)
-                if (isDuplicateWithinWindow(threadId, extracted.text)) {
-                    return@launch
-                }
-
-                val replyAction = extracted.replyAction
-                if (replyAction != null) {
-                    RemoteInputCache.put(threadId, replyAction)
-                }
-
-                container.orchestrator.handleIncomingNotificationMessage(
-                    context = applicationContext,
-                    packageName = pkg,
-                    contactName = extracted.contactName,
-                    incomingText = extracted.text,
-                    isGroup = extracted.isGroup,
-                    hasReplyAction = replyAction != null,
-                    timestamp = extracted.timestamp
-                )
-            } catch (t: Throwable) {
-                Log.e(TAG, "Error handling notification from $pkg", t)
             }
+        } catch (t: Throwable) {
+            releaseWakeLock(wakeLock)
+            Log.e(TAG, "Failed to dispatch notification coroutine for $pkg", t)
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        try {
+            NotificationListenerService.requestRebind(
+                ComponentName(this, AutoFriendNotificationService::class.java)
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to request NotificationListenerService rebind", t)
         }
     }
 
@@ -101,28 +149,27 @@ class AutoFriendNotificationService : NotificationListenerService() {
         postTime: Long
     ): ExtractedMessage? {
         val extras = notification.extras ?: Bundle.EMPTY
+        val extraTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        if (isGenericOrSelfTitle(extraTitle)) return null
+
         val messagingStyle = NotificationCompat.MessagingStyle
             .extractMessagingStyleFromNotification(notification)
 
         val messages = messagingStyle?.messages.orEmpty()
         val latestStyleMessage = messages.lastOrNull()
+        val userName = messagingStyle?.user?.name?.toString()?.trim().orEmpty()
+        val userKey = messagingStyle?.user?.key?.trim().orEmpty()
 
         if (messagingStyle != null && latestStyleMessage != null) {
-            val userName = messagingStyle.user.name?.toString()?.trim().orEmpty()
-            val userKey = messagingStyle.user.key?.trim().orEmpty()
             val senderPerson = latestStyleMessage.person
-
             val isLocalUserEcho = when {
                 senderPerson == null && messages.any { it.person != null } -> true
-                senderPerson != null && userKey.isNotEmpty() && senderPerson.key == userKey -> true
-                senderPerson != null && userName.isNotEmpty() &&
-                    senderPerson.name?.toString()?.trim().equals(userName, ignoreCase = true) -> true
+                senderPerson != null && isSelfPerson(senderPerson, userName, userKey) -> true
                 else -> false
             }
             if (isLocalUserEcho) return null
         }
 
-        val extraTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val extraConvTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
             ?.toString()?.trim().orEmpty()
         val extraBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
@@ -138,13 +185,40 @@ class AutoFriendNotificationService : NotificationListenerService() {
             .ifEmpty { extraBigText }
             .ifEmpty { extraText }
             .trim()
-        if (rawMessageText.isEmpty()) return null
+        if (rawMessageText.isEmpty() || isSelfOrStatusText(rawMessageText)) return null
 
         val convTitle = styleConvTitle.ifEmpty { extraConvTitle }
         val isGroup = (messagingStyle?.isGroupConversation == true) ||
             extraIsGroup ||
             (convTitle.isNotEmpty() && extraTitle.isNotEmpty() &&
                 !convTitle.equals(extraTitle, ignoreCase = true))
+
+        if (!isGroup && messagingStyle != null) {
+            val distinctSenders = messages.mapNotNull { msg ->
+                val person = msg.person ?: return@mapNotNull null
+                val name = person.name?.toString()?.trim().orEmpty()
+                if (name.isEmpty() || isSelfPerson(person, userName, userKey)) {
+                    null
+                } else {
+                    name.lowercase(Locale.ROOT)
+                }
+            }.distinct()
+
+            if (distinctSenders.size > 1) {
+                val explicitContactHeader = convTitle.ifEmpty { extraTitle }
+                val latestPerson = latestStyleMessage?.person
+                val latestIsExplicitNonSelf = latestPerson != null &&
+                    styleSender.isNotEmpty() &&
+                    !isSelfPerson(latestPerson, userName, userKey)
+                val matchesHeader = latestIsExplicitNonSelf &&
+                    explicitContactHeader.isNotEmpty() &&
+                    styleSender.equals(explicitContactHeader, ignoreCase = true)
+                if (!matchesHeader) {
+                    Log.d(TAG, "Skipping bundled multi-sender notification to avoid mismatched RemoteInput")
+                    return null
+                }
+            }
+        }
 
         val contactName = if (isGroup) {
             convTitle
@@ -157,6 +231,8 @@ class AutoFriendNotificationService : NotificationListenerService() {
                 .ifEmpty { "Unknown Contact" }
         }
 
+        if (isGenericOrSelfTitle(contactName)) return null
+
         val finalText = if (isGroup &&
             styleSender.isNotEmpty() &&
             !styleSender.equals(contactName, ignoreCase = true) &&
@@ -167,6 +243,8 @@ class AutoFriendNotificationService : NotificationListenerService() {
             rawMessageText
         }
 
+        if (isSelfOrStatusText(finalText)) return null
+
         val messageTimestamp = latestStyleMessage?.timestamp?.takeIf { it > 0L }
             ?: postTime.takeIf { it > 0L }
             ?: System.currentTimeMillis()
@@ -175,11 +253,41 @@ class AutoFriendNotificationService : NotificationListenerService() {
 
         return ExtractedMessage(
             contactName = contactName,
+            senderName = styleSender.ifEmpty { contactName },
             text = finalText,
+            rawText = rawMessageText,
             isGroup = isGroup,
             timestamp = messageTimestamp,
             replyAction = replyAction
         )
+    }
+
+    private fun isSelfPerson(
+        person: Person,
+        userName: String,
+        userKey: String
+    ): Boolean {
+        val personKey = person.key?.trim().orEmpty()
+        if (userKey.isNotEmpty() && personKey == userKey) return true
+        val personName = person.name?.toString()?.trim().orEmpty()
+        if (userName.isNotEmpty() && personName.equals(userName, ignoreCase = true)) return true
+        return personName.equals("You", ignoreCase = true)
+    }
+
+    private fun isGenericOrSelfTitle(rawTitle: String): Boolean {
+        val title = rawTitle.trim()
+        if (title.isEmpty()) return false
+        val lower = title.lowercase(Locale.ROOT)
+        if (lower in GENERIC_OR_SYSTEM_TITLES) return true
+        return SUMMARY_COUNT_MESSAGES_REGEX.matches(title) ||
+            SUMMARY_COUNT_CHATS_REGEX.matches(title) ||
+            SELF_TITLE_PREFIX_REGEX.matches(title)
+    }
+
+    private fun isSelfOrStatusText(rawText: String): Boolean {
+        val lower = rawText.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return true
+        return SELF_TEXT_PREFIXES.any { prefix -> lower.startsWith(prefix) }
     }
 
     private fun findReplyAction(notification: Notification): Notification.Action? {
@@ -193,16 +301,29 @@ class AutoFriendNotificationService : NotificationListenerService() {
         } ?: candidates.first()
     }
 
-    private fun isDuplicateWithinWindow(threadId: String, text: String): Boolean {
+    private fun isDuplicateWithinWindow(
+        sbnKey: String,
+        threadId: String,
+        text: String
+    ): Boolean {
         val now = System.currentTimeMillis()
-        val key = "$threadId::${text.trim()}"
+        val normalizedText = text.trim().replace(WHITESPACE_REGEX, " ").lowercase(Locale.ROOT)
+        val sbnKeyNorm = sbnKey.trim()
+        val sbnFingerprint = "sbn::$sbnKeyNorm::$threadId::$normalizedText"
+        val threadFingerprint = "msg::$threadId::$normalizedText"
         synchronized(dedupLock) {
             pruneOldFingerprints(now)
-            val previous = recentFingerprints[key]
-            if (previous != null && (now - previous) < DEDUP_WINDOW_MS) {
+            val prevSbn = if (sbnKeyNorm.isNotEmpty()) recentFingerprints[sbnFingerprint] else null
+            val prevThread = recentFingerprints[threadFingerprint]
+            if ((prevSbn != null && (now - prevSbn) < DEDUP_WINDOW_MS) ||
+                (prevThread != null && (now - prevThread) < DEDUP_WINDOW_MS)
+            ) {
                 return true
             }
-            recentFingerprints[key] = now
+            if (sbnKeyNorm.isNotEmpty()) {
+                recentFingerprints[sbnFingerprint] = now
+            }
+            recentFingerprints[threadFingerprint] = now
             return false
         }
     }
@@ -217,14 +338,69 @@ class AutoFriendNotificationService : NotificationListenerService() {
         }
     }
 
+    private fun acquireShortWakeLock(): PowerManager.WakeLock? = try {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+            setReferenceCounted(false)
+            acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+    } catch (t: Throwable) {
+        Log.w(TAG, "Unable to acquire partial WakeLock", t)
+        null
+    }
+
+    private fun releaseWakeLock(wakeLock: PowerManager.WakeLock?) {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock.release()
+            }
+        } catch (_: Throwable) {
+            // Safe no-op if timeout already released the WakeLock
+        }
+    }
+
     companion object {
         private const val TAG = "AutoFriendNotifService"
-        private const val DEDUP_WINDOW_MS = 8_000L
+        private const val DEDUP_WINDOW_MS = 45_000L
+        private const val WAKE_LOCK_TAG = "FriendPulse:AutoReplyWake"
+        private const val WAKE_LOCK_TIMEOUT_MS = 25_000L
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        private val GENERIC_OR_SYSTEM_TITLES = setOf(
+            "unknown contact",
+            "you",
+            "instagram",
+            "whatsapp",
+            "whatsapp business",
+            "telegram",
+            "messenger",
+            "messages",
+            "discord",
+            "signal"
+        )
+        private val SUMMARY_COUNT_MESSAGES_REGEX =
+            Regex("^\\d+\\s+(new\\s+)?messages?.*", RegexOption.IGNORE_CASE)
+        private val SUMMARY_COUNT_CHATS_REGEX =
+            Regex("^\\d+\\s+chats?.*", RegexOption.IGNORE_CASE)
+        private val SELF_TITLE_PREFIX_REGEX =
+            Regex("^you(\\s+sent|\\s*:).*", RegexOption.IGNORE_CASE)
+
+        private val SELF_TEXT_PREFIXES = listOf(
+            "you:",
+            "you sent",
+            "you reacted",
+            "replied to you",
+            "typing...",
+            "typing…",
+            "recording...",
+            "recording…"
+        )
     }
 }
 
 /**
- * Helpers for checking Notification Listener permission and opening Android system settings screens.
+ * Helpers for checking Notification Listener & Battery Optimization permissions and opening
+ * the corresponding Android system settings screens.
  */
 object NotificationAccessHelper {
 
@@ -271,6 +447,34 @@ object NotificationAccessHelper {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(fallback)
+        }
+    }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val appContext = context.applicationContext ?: context
+        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return true
+        return powerManager.isIgnoringBatteryOptimizations(appContext.packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    fun openBatteryOptimizationSettings(context: Context) {
+        val appContext = context.applicationContext ?: context
+        val requestIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${appContext.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            appContext.startActivity(requestIntent)
+        } catch (_: Throwable) {
+            val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                appContext.startActivity(listIntent)
+            } catch (_: Throwable) {
+                openAppDetailsSettings(appContext)
+            }
         }
     }
 }

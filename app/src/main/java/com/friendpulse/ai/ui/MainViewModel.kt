@@ -16,6 +16,7 @@ import com.friendpulse.ai.model.ConnectedApp
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.PendingDraft
+import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
 import com.friendpulse.ai.service.AutoReplyOrchestrator
@@ -60,6 +61,7 @@ data class MainUiState(
     val friendChatEntries: List<FriendChatEntry> = emptyList(),
     val hasNotificationAccess: Boolean = false,
     val hasPostNotificationsPermission: Boolean = true,
+    val isIgnoringBatteryOptimizations: Boolean = true,
     val isBusy: Boolean = false,
     val isGeneratingSuggestions: Boolean = false,
     val isSendingFriendChat: Boolean = false,
@@ -92,6 +94,7 @@ private data class ControlState(
     val referencedThreadId: String? = null,
     val hasNotificationAccess: Boolean = false,
     val hasPostNotificationsPermission: Boolean = true,
+    val isIgnoringBatteryOptimizations: Boolean = true,
     val isBusy: Boolean = false,
     val isGeneratingSuggestions: Boolean = false,
     val isSendingFriendChat: Boolean = false,
@@ -148,6 +151,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             friendChatEntries = snapshot.friendChatEntries,
             hasNotificationAccess = controls.hasNotificationAccess,
             hasPostNotificationsPermission = controls.hasPostNotificationsPermission,
+            isIgnoringBatteryOptimizations = controls.isIgnoringBatteryOptimizations,
             isBusy = controls.isBusy,
             isGeneratingSuggestions = controls.isGeneratingSuggestions,
             isSendingFriendChat = controls.isSendingFriendChat,
@@ -224,6 +228,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPermissions() {
         val notifAccess = NotificationAccessHelper.isNotificationServiceEnabled(appContext)
+        val ignoringBattery = NotificationAccessHelper.isIgnoringBatteryOptimizations(appContext)
         val postNotifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 appContext,
@@ -238,7 +243,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         controlState.update {
             it.copy(
                 hasNotificationAccess = notifAccess,
-                hasPostNotificationsPermission = postNotifGranted
+                hasPostNotificationsPermission = postNotifGranted,
+                isIgnoringBatteryOptimizations = ignoringBattery
             )
         }
         dbSnapshot.update { it.copy(selectedThreadHasLiveReply = liveReply) }
@@ -250,6 +256,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openAppInfoSettings() {
         NotificationAccessHelper.openAppDetailsSettings(appContext)
+    }
+
+    fun openBatteryOptimizationSettings() {
+        NotificationAccessHelper.openBatteryOptimizationSettings(appContext)
     }
 
     fun toggleMasterAutoReply(enabled: Boolean) {
@@ -568,6 +578,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         settingsStore.updateSettings(transform)
+    }
+
+    fun updateReplyLanguageMode(mode: ReplyLanguageMode) {
+        settingsStore.updateSettings { it.copy(replyLanguageMode = mode) }
     }
 
     fun testAiConnection() {

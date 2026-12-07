@@ -9,26 +9,37 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * In-memory cache of live notification inline-reply PendingIntents and RemoteInput handles
- * keyed by deterministic thread ID.
+ * keyed by deterministic thread ID, plus a short-lived echo guard for replies we just sent.
  */
 object RemoteInputCache {
 
     private const val TAG = "RemoteInputCache"
     private const val MAX_AGE_MS = 6L * 60L * 60L * 1000L
+    private const val SENT_ECHO_RETENTION_MS = 5L * 60L * 1000L
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     private data class CachedReplyAction(
         val action: Notification.Action,
         val remoteInputs: Array<RemoteInput>,
-        val cachedAtMs: Long
+        val cachedAtMs: Long,
+        val sbnKey: String,
+        val postTime: Long
     )
 
     private val cache = ConcurrentHashMap<String, CachedReplyAction>()
+    private val sentReplyTimestamps = ConcurrentHashMap<String, Long>()
 
-    fun put(threadId: String, action: Notification.Action) {
+    fun put(
+        threadId: String,
+        action: Notification.Action,
+        sbnKey: String = "",
+        postTime: Long = 0L
+    ) {
         if (threadId.isBlank()) return
         if (action.actionIntent == null) return
         val remoteInputs = action.remoteInputs
@@ -39,7 +50,9 @@ object RemoteInputCache {
         cache[threadId] = CachedReplyAction(
             action = action,
             remoteInputs = remoteInputs.copyOf(),
-            cachedAtMs = now
+            cachedAtMs = now,
+            sbnKey = sbnKey.trim(),
+            postTime = postTime
         )
     }
 
@@ -97,6 +110,8 @@ object RemoteInputCache {
         val appContext = context.applicationContext ?: context
         return try {
             pendingIntent.send(appContext, 0, replyIntent)
+            // Single-use PendingIntent guard: remove immediately so it can never be reused/replayed.
+            cache.remove(threadId, entry)
             true
         } catch (e: PendingIntent.CanceledException) {
             Log.w(TAG, "Cached reply PendingIntent canceled for thread=$threadId", e)
@@ -108,6 +123,43 @@ object RemoteInputCache {
         }
     }
 
+    fun recordSentReply(packageName: String, text: String) {
+        val pkg = packageName.trim().lowercase(Locale.ROOT)
+        val norm = normalizeEchoText(text)
+        if (pkg.isEmpty() || norm.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        pruneSentReplies(now, SENT_ECHO_RETENTION_MS)
+        sentReplyTimestamps["$pkg::$norm"] = now
+    }
+
+    fun wasRecentlySentByUs(
+        packageName: String,
+        text: String,
+        windowMs: Long = 120_000L
+    ): Boolean {
+        if (windowMs <= 0L) return false
+        val pkg = packageName.trim().lowercase(Locale.ROOT)
+        val norm = normalizeEchoText(text)
+        if (pkg.isEmpty() || norm.isEmpty()) return false
+
+        val now = System.currentTimeMillis()
+        pruneSentReplies(now, maxOf(windowMs, SENT_ECHO_RETENTION_MS))
+
+        val candidateTexts = buildList {
+            add(norm)
+            stripKnownSelfPrefix(norm)?.let { add(it) }
+        }
+        for (candidate in candidateTexts) {
+            val ts = sentReplyTimestamps["$pkg::$candidate"] ?: continue
+            val elapsed = now - ts
+            if (elapsed in 0L..windowMs) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun remove(threadId: String) {
         if (threadId.isNotBlank()) {
             cache.remove(threadId)
@@ -116,7 +168,18 @@ object RemoteInputCache {
 
     fun clear() {
         cache.clear()
+        sentReplyTimestamps.clear()
     }
+
+    private fun normalizeEchoText(text: String): String =
+        text.trim().replace(WHITESPACE_REGEX, " ").lowercase(Locale.ROOT)
+
+    private fun stripKnownSelfPrefix(normalized: String): String? = when {
+        normalized.startsWith("you: ") -> normalized.removePrefix("you: ").trim()
+        normalized.startsWith("you sent: ") -> normalized.removePrefix("you sent: ").trim()
+        normalized.startsWith("you sent ") -> normalized.removePrefix("you sent ").trim()
+        else -> null
+    }?.takeIf { it.isNotEmpty() }
 
     private fun isExpired(entry: CachedReplyAction, nowMs: Long): Boolean =
         (nowMs - entry.cachedAtMs) > MAX_AGE_MS
@@ -126,6 +189,16 @@ object RemoteInputCache {
         while (iterator.hasNext()) {
             val item = iterator.next()
             if (isExpired(item.value, nowMs)) {
+                iterator.remove()
+            }
+        }
+    }
+
+    private fun pruneSentReplies(nowMs: Long, maxAgeMs: Long) {
+        val iterator = sentReplyTimestamps.entries.iterator()
+        while (iterator.hasNext()) {
+            val elapsed = nowMs - iterator.next().value
+            if (elapsed > maxAgeMs || elapsed < 0L) {
                 iterator.remove()
             }
         }

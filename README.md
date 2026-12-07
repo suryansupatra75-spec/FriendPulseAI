@@ -87,10 +87,21 @@ For FriendPulse AI to read incoming chat notifications and reply through your me
 > 3. Tap **Allow restricted settings** and confirm with your PIN/fingerprint.
 > 4. Return to **Notification access** and toggle **FriendPulse AI Auto-Reply** ON.
 
+### Disable Battery Optimization (Keep Replying When Screen Is Off)
+
+Android's Doze mode can pause background network requests when your phone's screen is locked. To make sure FriendPulse AI keeps catching incoming messages and sending replies while your screen is off:
+
+1. On the **Home** screen, look for the **Keep Running When Screen Is Off** card and tap **Disable Battery Optimization**.
+2. Tap **Allow** when Android prompts you to let FriendPulse AI ignore battery optimizations (or set **Battery usage → Unrestricted** under **Android Settings → Apps → FriendPulse AI → Battery**).
+3. FriendPulse AI uses a short partial wake lock only during incoming notification processing, so standby battery impact stays minimal.
+
 ---
 
-## 4. Pick Reply Styles, Custom AI Agents & Safety Controls
+## 4. Pick Reply Styles, Reply Language & Custom AI Agents
 
+- **Auto-Match Language (Hindi / Hinglish / English)**:
+  - By default (**Auto-Match Sender**), FriendPulse AI detects the language and script of your friend's incoming message and automatically replies in the same language—**English**, **Hindi (हिन्दी in Devanagari)**, or **Hinglish** (Romanized Hindi such as *"haan bhai, abhi free hu"*).
+  - You can also switch **Reply Language** in **Settings** anytime to lock replies to **Auto-Match Sender**, **English**, **Hindi (हिन्दी)**, or **Hinglish**.
 - **Reply Styles**: Choose **Friend**, **Chill**, **Polite**, **Witty**, **Busy**, or **Custom** globally or per conversation thread.
 - **Starter Agents**:
   - **Buddy** (Friend style): Warm, supportive everyday replies.

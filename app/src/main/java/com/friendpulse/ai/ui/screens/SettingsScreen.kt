@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.friendpulse.ai.model.AiProviderType
+import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.ui.MainUiState
 import com.friendpulse.ai.ui.MainViewModel
@@ -379,6 +380,35 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
+
+                    Text(
+                        text = "Reply Language",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReplyLanguageMode.entries.forEach { mode ->
+                            val chipLabel = if (mode == ReplyLanguageMode.AUTO_DETECT) {
+                                "Auto-Match (Hindi / Hinglish / English)"
+                            } else {
+                                mode.label
+                            }
+                            FilterChip(
+                                selected = settings.replyLanguageMode == mode,
+                                onClick = { viewModel.updateReplyLanguageMode(mode) },
+                                label = { Text(chipLabel) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = settings.replyLanguageMode.directive,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    HorizontalDivider()
 
                     Text(
                         text = "Default Reply Style",

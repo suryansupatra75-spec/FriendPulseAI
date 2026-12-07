@@ -55,6 +55,38 @@ enum class ReplyStyle(
 }
 
 /**
+ * Language matching mode for AI auto-replies and friend chats.
+ */
+enum class ReplyLanguageMode(
+    val label: String,
+    val directive: String
+) {
+    AUTO_DETECT(
+        "Auto-Match Sender",
+        "Detect the exact language and script of the incoming message (Hindi Devanagari, Hinglish/Roman Hindi, English, etc.) and ALWAYS reply in that same language and script."
+    ),
+    ENGLISH(
+        "English",
+        "Always reply in natural, clear English."
+    ),
+    HINDI(
+        "Hindi (हिन्दी)",
+        "Always reply in natural Hindi written in Devanagari script."
+    ),
+    HINGLISH(
+        "Hinglish",
+        "Always reply in natural Hinglish (Hindi written in Roman/English letters, e.g. 'haan bhai', 'thik hai')."
+    );
+
+    companion object {
+        fun fromName(name: String?, fallback: ReplyLanguageMode = AUTO_DETECT): ReplyLanguageMode {
+            val cleaned = name?.trim().orEmpty()
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: fallback
+        }
+    }
+}
+
+/**
  * Supported AI backends, starting with the zero-cost offline fallback engine.
  */
 enum class AiProviderType(
@@ -235,7 +267,8 @@ data class AppSettings(
     val ignoreGroupChats: Boolean = true,
     val quietHoursEnabled: Boolean = false,
     val quietStartHour: Int = 23,
-    val quietEndHour: Int = 7
+    val quietEndHour: Int = 7,
+    val replyLanguageMode: ReplyLanguageMode = ReplyLanguageMode.AUTO_DETECT
 ) {
     fun effectiveBaseUrl(): String = customBaseUrl.trim().ifEmpty { providerType.defaultBaseUrl }
 

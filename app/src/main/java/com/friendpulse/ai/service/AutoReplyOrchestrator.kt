@@ -121,17 +121,14 @@ class AutoReplyOrchestrator(
             )
         }
 
-        val remainingCooldown = settingsStore.remainingCooldownSeconds(
-            threadId = threadId,
-            cooldownSeconds = settings.cooldownSeconds,
-            nowMs = timestamp
-        )
-        if (remainingCooldown > 0L) {
+        val lastAutoReplyMs = settingsStore.getLastReplyTimestamp(threadId)
+        val isStalePreReply = lastAutoReplyMs > 0L && timestamp > 0L && timestamp <= lastAutoReplyMs
+        if (isStalePreReply) {
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
                 actionTaken = ACTION_SKIPPED_COOLDOWN,
-                note = "Cooldown active (${remainingCooldown}s remaining)."
+                note = "Skipped stale notification predating last auto-reply."
             )
         }
 
@@ -151,13 +148,22 @@ class AutoReplyOrchestrator(
         val style = prepared.style
         val suggestions = prepared.suggestions
 
+        val remainingCooldown = settingsStore.remainingCooldownSeconds(
+            threadId = threadId,
+            cooldownSeconds = settings.cooldownSeconds,
+            nowMs = System.currentTimeMillis()
+        )
         val canLiveReply = hasReplyAction && RemoteInputCache.hasLiveReplyAction(threadId)
-        val shouldAutoSend = settings.autoSendGlobal && agent.autoSend && canLiveReply
+        val shouldAutoSend = settings.autoSendGlobal &&
+            agent.autoSend &&
+            canLiveReply &&
+            remainingCooldown <= 0L
 
         if (shouldAutoSend) {
             val sentOk = RemoteInputCache.sendReply(context, threadId, suggestions.primaryReply)
             if (sentOk) {
                 val replyTimestamp = System.currentTimeMillis()
+                RemoteInputCache.recordSentReply(thread.packageName, suggestions.primaryReply)
                 settingsStore.recordReplyTimestamp(threadId, replyTimestamp)
                 logOutgoingAiReply(
                     thread = thread,
@@ -193,6 +199,7 @@ class AutoReplyOrchestrator(
         val reasonSuffix = when {
             !settings.autoSendGlobal -> "Safe Draft Mode"
             !agent.autoSend -> "${agent.name} requires approval"
+            remainingCooldown > 0L -> "auto-send cooldown (${remainingCooldown}s)"
             !canLiveReply -> "no live notification reply handle"
             else -> "saved for approval"
         }
@@ -293,6 +300,11 @@ class AutoReplyOrchestrator(
         val deliveryStatus = if (sentLive) STATUS_SENT else STATUS_LOGGED_LOCAL
 
         repository.updateDraftStatus(draft.id, deliveryStatus)
+        val otherPendingForThread = repository.getPendingDrafts()
+            .filter { it.threadId == draft.threadId && it.id != draft.id }
+        for (olderDraft in otherPendingForThread) {
+            repository.updateDraftStatus(olderDraft.id, STATUS_DISMISSED)
+        }
 
         val existingThread = repository.getThread(draft.threadId)
         val thread = existingThread ?: ConversationThread(
@@ -327,8 +339,10 @@ class AutoReplyOrchestrator(
         )
 
         if (sentLive) {
-            settingsStore.recordReplyTimestamp(draft.threadId, now)
+            RemoteInputCache.recordSentReply(thread.packageName, text)
         }
+        // Manual approval must never freeze the thread behind an auto-send cooldown.
+        settingsStore.clearCooldown(draft.threadId)
         cancelDraftHelperNotification(context, draft.threadId)
         return sentLive
     }
@@ -398,32 +412,18 @@ class AutoReplyOrchestrator(
         val history = repository.getMessagesForThread(threadId, limit = 20)
         val latestMsg = history.lastOrNull { it.isIncoming } ?: history.lastOrNull()
         val incomingText = latestMsg?.text?.trim()?.ifEmpty { "Hey!" } ?: "Hey!"
-        val priorHistory = if (latestMsg != null) {
-            history.filter { it.id != latestMsg.id }
-        } else {
-            history
-        }
-
-        val settings = settingsStore.currentSettings()
-        val agents = repository.getAllAgents()
-        val agent = AgentRouter.selectAgent(
-            agents = agents,
-            thread = thread,
+        val prepared = prepareReplySuggestions(
+            settings = settingsStore.currentSettings(),
+            threadId = threadId,
             packageName = thread.packageName,
+            appName = thread.appName,
             contactName = thread.contactName,
             incomingText = incomingText,
-            defaultAgentId = settings.defaultAgentId
+            isGroup = thread.isGroup,
+            timestamp = thread.lastTimestamp,
+            excludeMessageId = latestMsg?.id ?: -1L
         )
-        val style = AgentRouter.resolveReplyStyle(agent, thread, settings)
-
-        return aiClient.generateAutoReplySuggestions(
-            settings = settings,
-            agent = agent,
-            style = style,
-            thread = thread,
-            history = priorHistory,
-            incomingText = incomingText
-        )
+        return prepared.suggestions
     }
 
     suspend fun sendManualReplyToThread(
@@ -458,8 +458,10 @@ class AutoReplyOrchestrator(
             message = message
         )
         if (sentLive) {
-            settingsStore.recordReplyTimestamp(threadId, now)
+            RemoteInputCache.recordSentReply(thread.packageName, cleanText)
         }
+        // Manual reply must never trigger an auto-reply cooldown against the friend's next message.
+        settingsStore.clearCooldown(threadId)
         return sentLive
     }
 

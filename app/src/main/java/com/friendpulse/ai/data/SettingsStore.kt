@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.friendpulse.ai.model.AiProviderType
 import com.friendpulse.ai.model.AppSettings
+import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -149,7 +150,14 @@ class SettingsStore(context: Context) {
                     defaults.quietHoursEnabled
                 ),
                 quietStartHour = settingsPrefs.getInt(KEY_QUIET_START_HOUR, defaults.quietStartHour),
-                quietEndHour = settingsPrefs.getInt(KEY_QUIET_END_HOUR, defaults.quietEndHour)
+                quietEndHour = settingsPrefs.getInt(KEY_QUIET_END_HOUR, defaults.quietEndHour),
+                replyLanguageMode = ReplyLanguageMode.fromName(
+                    settingsPrefs.getString(
+                        KEY_REPLY_LANGUAGE_MODE,
+                        defaults.replyLanguageMode.name
+                    ),
+                    defaults.replyLanguageMode
+                )
             )
         )
     }
@@ -171,6 +179,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_QUIET_HOURS_ENABLED, settings.quietHoursEnabled)
             .putInt(KEY_QUIET_START_HOUR, settings.quietStartHour)
             .putInt(KEY_QUIET_END_HOUR, settings.quietEndHour)
+            .putString(KEY_REPLY_LANGUAGE_MODE, settings.replyLanguageMode.name)
             .apply()
     }
 
@@ -201,5 +210,6 @@ class SettingsStore(context: Context) {
         private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
         private const val KEY_QUIET_START_HOUR = "quiet_start_hour"
         private const val KEY_QUIET_END_HOUR = "quiet_end_hour"
+        private const val KEY_REPLY_LANGUAGE_MODE = "reply_language_mode"
     }
 }

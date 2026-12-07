@@ -49,7 +49,8 @@ class AiProviderClient {
             history = history,
             agent = agent,
             style = style,
-            userDisplayName = settings.userDisplayName
+            userDisplayName = settings.userDisplayName,
+            languageMode = settings.replyLanguageMode
         )
 
         if (settings.providerType == AiProviderType.OFFLINE_FRIEND) {
@@ -68,7 +69,9 @@ class AiProviderClient {
             settings = settings,
             agent = agent,
             effectiveStyle = style,
-            thread = thread
+            thread = thread,
+            incomingText = incomingText,
+            history = history
         )
         val userPrompt = PromptBuilder.buildAutoReplyUserPrompt(
             contactName = thread.contactName,
@@ -115,7 +118,8 @@ class AiProviderClient {
             history = friendHistory,
             referencedThread = referencedThread,
             referencedHistory = referencedHistory,
-            userDisplayName = settings.userDisplayName
+            userDisplayName = settings.userDisplayName,
+            languageMode = settings.replyLanguageMode
         )
 
         if (settings.providerType == AiProviderType.OFFLINE_FRIEND) {
@@ -131,7 +135,8 @@ class AiProviderClient {
             settings = settings,
             agent = agent,
             referencedThread = referencedThread,
-            referencedHistory = referencedHistory
+            referencedHistory = referencedHistory,
+            userMessage = userMessage
         )
         val messages = PromptBuilder.buildFriendChatMessagesList(
             friendHistory = friendHistory,

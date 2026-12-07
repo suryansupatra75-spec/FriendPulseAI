@@ -5,6 +5,7 @@ import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.FriendChatEntry
+import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
 import org.junit.Assert.assertEquals
@@ -235,6 +236,43 @@ class AiEngineTest {
     }
 
     @Test
+    fun messageAnalyzer_detectsDevanagariHinglishEnglishAndIntent() {
+        assertEquals(
+            DetectedLanguage.HINDI_DEVANAGARI,
+            MessageAnalyzer.detectLanguage("कैसे हो भाई? सब ठीक है?")
+        )
+        assertEquals(
+            DetectedLanguage.HINGLISH,
+            MessageAnalyzer.detectLanguage("Kya kar raha hai bhai?")
+        )
+        assertEquals(
+            DetectedLanguage.HINGLISH,
+            MessageAnalyzer.detectLanguage("Kal milte hai shaam ko")
+        )
+        assertEquals(
+            DetectedLanguage.ENGLISH,
+            MessageAnalyzer.detectLanguage("Main branch looks clean and ready")
+        )
+        assertEquals(
+            DetectedLanguage.ENGLISH,
+            MessageAnalyzer.detectLanguage("Hi, tell me the plan for today!")
+        )
+
+        val hinglishHistory = listOf(
+            ChatMessage(threadId = "t1", senderName = "Rohan", isIncoming = true, text = "Kal milte hai bhai")
+        )
+        assertEquals(
+            DetectedLanguage.HINGLISH,
+            MessageAnalyzer.detectLanguage("ok?", hinglishHistory)
+        )
+
+        assertEquals("meetup/plan", MessageAnalyzer.analyzeMessageIntent("Kal milte hai chai pe?"))
+        assertEquals("availability/whereabouts", MessageAnalyzer.analyzeMessageIntent("Kaha ho abhi?"))
+        assertEquals("gratitude", MessageAnalyzer.analyzeMessageIntent("Shukriya dost!"))
+        assertEquals("urgent", MessageAnalyzer.analyzeMessageIntent("Jaldi dekho urgent hai"))
+    }
+
+    @Test
     fun generateAutoReply_allReplyStylesProduceDistinctNonBlankResponses() {
         val agent = buddyAgent().copy(customStyleNote = "Keep it super genuine")
         val history = listOf(
@@ -283,7 +321,56 @@ class AiEngineTest {
     }
 
     @Test
-    fun generateFriendChatReply_referencesAttachedPastConversationMemory() {
+    fun generateAutoReply_matchesHinglishAndHindiAcrossAllStyles() {
+        val agent = buddyAgent()
+        val hinglishPrimaries = ReplyStyle.entries.map { style ->
+            val res = OfflineFriendBrain.generateAutoReply(
+                contactName = "Rohan",
+                incomingText = "kya kar raha hai bhai",
+                history = emptyList(),
+                agent = agent,
+                style = style,
+                userDisplayName = "Surya",
+                languageMode = ReplyLanguageMode.AUTO_DETECT
+            )
+            assertTrue("Expected Hinglish reply, got: ${res.primaryReply}", res.primaryReply.contains("bhai", ignoreCase = true) || res.primaryReply.contains("yaar", ignoreCase = true) || res.primaryReply.contains("bata", ignoreCase = true) || res.primaryReply.contains("hu", ignoreCase = true))
+            assertEquals(DetectedLanguage.HINGLISH, MessageAnalyzer.detectLanguage(res.primaryReply))
+            assertFalse("Should not echo sender text verbatim", res.primaryReply.contains("kya kar raha hai bhai", ignoreCase = true))
+            assertEquals(3, setOf(res.friendOption, res.chillOption, res.politeOption).size)
+            res.primaryReply
+        }
+        assertEquals(ReplyStyle.entries.size, hinglishPrimaries.toSet().size)
+
+        val hindiPrimaries = ReplyStyle.entries.map { style ->
+            val res = OfflineFriendBrain.generateAutoReply(
+                contactName = "अमित",
+                incomingText = "कैसे हो भाई, कहाँ हो?",
+                history = emptyList(),
+                agent = agent,
+                style = style,
+                userDisplayName = "सूर्या",
+                languageMode = ReplyLanguageMode.AUTO_DETECT
+            )
+            val hasDevanagari = res.primaryReply.any { it in '\u0900'..'\u097F' }
+            assertTrue("Expected Hindi Devanagari reply for $style, got: ${res.primaryReply}", hasDevanagari)
+            res.primaryReply
+        }
+        assertEquals(ReplyStyle.entries.size, hindiPrimaries.toSet().size)
+
+        val forcedEnglish = OfflineFriendBrain.generateAutoReply(
+            contactName = "Rohan",
+            incomingText = "kya kar raha hai bhai",
+            history = emptyList(),
+            agent = agent,
+            style = ReplyStyle.FRIEND,
+            userDisplayName = "Surya",
+            languageMode = ReplyLanguageMode.ENGLISH
+        )
+        assertTrue(forcedEnglish.primaryReply.contains("Rohan"))
+    }
+
+    @Test
+    fun generateFriendChatReply_referencesAttachedPastConversationMemoryAndLanguages() {
         val thread = ConversationThread(
             id = "wa_elena",
             packageName = "com.whatsapp",
@@ -338,6 +425,26 @@ class AiEngineTest {
 
         assertTrue(summaryReply.contains("Elena", ignoreCase = true))
         assertTrue(summaryReply.contains("2 saved message", ignoreCase = true))
+
+        val hinglishChat = OfflineFriendBrain.generateFriendChatReply(
+            userMessage = "bhai aaj bahut tension ho raha hai",
+            agent = buddyAgent(),
+            history = emptyList(),
+            referencedThread = null,
+            referencedHistory = emptyList(),
+            userDisplayName = "Surya"
+        )
+        assertEquals(DetectedLanguage.HINGLISH, MessageAnalyzer.detectLanguage(hinglishChat))
+
+        val hindiChat = OfflineFriendBrain.generateFriendChatReply(
+            userMessage = "आज बहुत थकान लग रही है",
+            agent = buddyAgent(),
+            history = emptyList(),
+            referencedThread = null,
+            referencedHistory = emptyList(),
+            userDisplayName = "Surya"
+        )
+        assertEquals(DetectedLanguage.HINDI_DEVANAGARI, MessageAnalyzer.detectLanguage(hindiChat))
     }
 
     @Test
@@ -406,8 +513,12 @@ class AiEngineTest {
     }
 
     @Test
-    fun promptBuilder_includesMemoryAndDeduplicatesTrailingUserTurn() {
-        val settings = AppSettings(userDisplayName = "Surya", userPersonaNotes = "Warm, concise")
+    fun promptBuilder_includesMemoryLanguageDirectivesAndDeduplicatesTrailingUserTurn() {
+        val settings = AppSettings(
+            userDisplayName = "Surya",
+            userPersonaNotes = "Warm, concise",
+            replyLanguageMode = ReplyLanguageMode.AUTO_DETECT
+        )
         val thread = ConversationThread(
             id = "t_ref",
             packageName = "org.telegram.messenger",
@@ -424,6 +535,17 @@ class AiEngineTest {
         assertTrue(autoUserPrompt.contains("\"chill\""))
         assertTrue(autoUserPrompt.contains("\"polite\""))
         assertTrue(autoUserPrompt.contains("Still free at 2pm?"))
+
+        val hinglishSystemPrompt = PromptBuilder.buildAutoReplySystemPrompt(
+            settings = settings,
+            agent = buddyAgent(),
+            effectiveStyle = ReplyStyle.FRIEND,
+            thread = thread,
+            incomingText = "Kya kar raha hai bhai?",
+            history = emptyList()
+        )
+        assertTrue(hinglishSystemPrompt.contains("HINGLISH", ignoreCase = true))
+        assertTrue(hinglishSystemPrompt.contains("NEVER echo", ignoreCase = true))
 
         val friendSystem = PromptBuilder.buildFriendChatSystemPrompt(settings, buddyAgent(), thread, history)
         assertTrue(friendSystem.contains("Noah"))

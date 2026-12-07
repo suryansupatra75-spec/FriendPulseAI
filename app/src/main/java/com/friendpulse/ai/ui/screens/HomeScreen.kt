@@ -119,6 +119,14 @@ fun HomeScreen(
             )
         }
 
+        // 2b. Keep Running When Screen Is Off (Battery Optimization)
+        item {
+            BatteryOptimizationCard(
+                isIgnoringBatteryOptimizations = uiState.isIgnoringBatteryOptimizations,
+                onOpenBatterySettings = viewModel::openBatteryOptimizationSettings
+            )
+        }
+
         // 3. Pending Reply Approvals
         item {
             Row(
@@ -587,6 +595,100 @@ private fun NotificationAccessCard(
                     OutlinedButton(onClick = onRequestPostNotifications) {
                         Text("Allow")
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatteryOptimizationCard(
+    isIgnoringBatteryOptimizations: Boolean,
+    onOpenBatterySettings: () -> Unit
+) {
+    val containerColor = if (isIgnoringBatteryOptimizations) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isIgnoringBatteryOptimizations) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isIgnoringBatteryOptimizations) {
+                            Icons.Filled.CheckCircle
+                        } else {
+                            Icons.Filled.Bolt
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isIgnoringBatteryOptimizations) {
+                            "Keep Running When Screen Is Off: Ready"
+                        } else {
+                            "Keep Running When Screen Is Off"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isIgnoringBatteryOptimizations) {
+                            "Battery optimization is unrestricted so auto-replies still fire while your phone is locked."
+                        } else {
+                            "Android may pause background AI replies when your screen is off unless battery optimization is disabled."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (!isIgnoringBatteryOptimizations) {
+                Button(
+                    onClick = onOpenBatterySettings,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Bolt,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Disable Battery Optimization")
+                }
+            } else {
+                TextButton(onClick = onOpenBatterySettings) {
+                    Text("Battery Settings")
                 }
             }
         }
