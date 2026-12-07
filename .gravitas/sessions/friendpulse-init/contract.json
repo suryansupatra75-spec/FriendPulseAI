@@ -1,0 +1,30 @@
+{
+  "mode": "implement",
+  "objective": "Build FriendPulse AI: a native Android Jetpack Compose auto-text responder, multi-app notification listener, customizable AI agent studio, local conversation memory viewer, AI friend chat companion, and free GitHub Actions debug APK build pipeline.",
+  "acceptance_criteria": [
+    "Native Android NotificationListenerService monitors notifications from enabled messaging apps and sends or drafts context-aware replies via Notification.Action RemoteInput",
+    "Multi-app connection catalog and AndroidManifest queries support WhatsApp, WhatsApp Business, Telegram, Telegram X, Instagram, Messenger, Google Messages, Samsung Messages, Discord, Signal, and custom app packages",
+    "Free AI provider pipeline supports Google Gemini free tier, Groq free tier, and OpenRouter free or local Ollama endpoints, with zero-cost Offline Friend Brain automatic fallback",
+    "Local SQLite memory stores past conversation threads, chat messages, pending reply drafts, connected apps, and AI friend chat history grounded in stored threads",
+    "Customizable reply styles (Friend, Chill, Polite, Witty, Busy, Custom) and user-created custom AI agents with per-agent persona, auto-send vs draft mode, app filters, contact filters, and trigger keywords",
+    "Free GitHub Actions workflow tests and builds app-debug.apk using Gradle 8.9 without requiring Android Studio or a committed gradle-wrapper.jar"
+  ],
+  "non_goals": [
+    "Do not commit API keys, release signing keystores, or binary gradle-wrapper.jar files",
+    "Do not require paid AI subscriptions or invasive AccessibilityService UI scraping"
+  ],
+  "risk": "medium",
+  "budget": "balanced",
+  "allowed_write_scope": [
+    ".gravitas/",
+    ".github/",
+    ".gitignore",
+    "README.md",
+    "settings.gradle.kts",
+    "build.gradle.kts",
+    "gradle.properties",
+    "gradle/",
+    "app/"
+  ],
+  "verification": "targeted"
+}

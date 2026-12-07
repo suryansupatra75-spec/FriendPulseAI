@@ -1,0 +1,627 @@
+package com.friendpulse.ai.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.friendpulse.ai.model.AiProviderType
+import com.friendpulse.ai.model.ReplyStyle
+import com.friendpulse.ai.ui.MainUiState
+import com.friendpulse.ai.ui.MainViewModel
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    uiState: MainUiState,
+    viewModel: MainViewModel
+) {
+    val settings = uiState.settings
+    var showApiKey by remember { mutableStateOf(false) }
+    var showFreeKeyGuide by remember { mutableStateOf(false) }
+    var cooldownSliderValue by remember(settings.cooldownSeconds) {
+        mutableFloatStateOf(settings.cooldownSeconds.toFloat().coerceIn(0f, 120f))
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Column {
+                Text(
+                    text = "Settings & Free AI",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    text = "100% free AI engines, personal voice & safety limits",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 1. Free AI Provider Selector
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Free AI Provider ($0)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    AiProviderType.entries.forEach { provider ->
+                        val selected = settings.providerType == provider
+                        Surface(
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable {
+                                    viewModel.updateSettings {
+                                        it.copy(
+                                            providerType = provider,
+                                            customBaseUrl = "",
+                                            modelName = ""
+                                        )
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = {
+                                        viewModel.updateSettings {
+                                            it.copy(
+                                                providerType = provider,
+                                                customBaseUrl = "",
+                                                modelName = ""
+                                            )
+                                        }
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = provider.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = provider.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (settings.providerType != AiProviderType.OFFLINE_FRIEND) {
+                        OutlinedTextField(
+                            value = settings.apiKey,
+                            onValueChange = { key ->
+                                viewModel.updateSettings { it.copy(apiKey = key) }
+                            },
+                            label = {
+                                Text(
+                                    if (settings.providerType.requiresKey) {
+                                        "Free API Key"
+                                    } else {
+                                        "API Key (optional for local Ollama)"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            visualTransformation = if (showApiKey) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) {
+                                            Icons.Filled.VisibilityOff
+                                        } else {
+                                            Icons.Filled.Visibility
+                                        },
+                                        contentDescription = "Toggle key visibility"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = settings.modelName,
+                            onValueChange = { model ->
+                                viewModel.updateSettings { it.copy(modelName = model) }
+                            },
+                            label = { Text("Model Name") },
+                            placeholder = { Text(settings.providerType.defaultModel) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = settings.customBaseUrl,
+                            onValueChange = { url ->
+                                viewModel.updateSettings { it.copy(customBaseUrl = url) }
+                            },
+                            label = { Text("Base URL") },
+                            placeholder = { Text(settings.providerType.defaultBaseUrl) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Button(
+                        onClick = viewModel::testAiConnection,
+                        enabled = !uiState.isTestingConnection,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (uiState.isTestingConnection) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Testing Connection...")
+                        } else {
+                            Text("Test AI Connection")
+                        }
+                    }
+
+                    if (!uiState.connectionTestMessage.isNullOrBlank()) {
+                        val isOk = uiState.connectionTestSuccess == true
+                        Surface(
+                            color = if (isOk) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isOk) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                                    contentDescription = null,
+                                    tint = if (isOk) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = uiState.connectionTestMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isOk) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Expandable Free API Key Guide
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { showFreeKeyGuide = !showFreeKeyGuide }
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "How to get a $0 Free API Key",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showFreeKeyGuide) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = null
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showFreeKeyGuide) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "1. Offline Friend Brain ($0, Zero Setup): Works immediately with no internet or API key.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "2. Google Gemini Free Tier ($0): Open aistudio.google.com, sign in with Google, tap 'Get API key' -> 'Create API key', and paste it above.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "3. Groq Free Tier ($0): Open console.groq.com -> API Keys -> Create API Key for ultra-fast free Llama 3.3 responses.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "4. OpenRouter Free / Ollama ($0): Use ':free' models on openrouter.ai, or point Base URL to your local Ollama server (e.g. http://192.168.1.50:11434/v1) with no key.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Reply Style & Personal Vibe
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Your Voice & Default Style",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Text(
+                        text = "Default Reply Style",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReplyStyle.entries.forEach { style ->
+                            FilterChip(
+                                selected = settings.defaultStyle == style,
+                                onClick = {
+                                    viewModel.updateSettings { it.copy(defaultStyle = style) }
+                                },
+                                label = { Text("${style.badge} ${style.label}") }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = settings.userDisplayName,
+                        onValueChange = { name ->
+                            viewModel.updateSettings { it.copy(userDisplayName = name) }
+                        },
+                        label = { Text("Your Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = settings.userPersonaNotes,
+                        onValueChange = { notes ->
+                            viewModel.updateSettings { it.copy(userPersonaNotes = notes) }
+                        },
+                        label = { Text("Personal Vibe Notes (so AI sounds like you!)") },
+                        placeholder = { Text("e.g. Keep texts warm, casual, lowercase ok, light emoji") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        // 3. Automation Guardrails & Quiet Hours
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Automation & Safety Controls",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    SettingsToggleRow(
+                        title = "Auto-Send Replies Automatically",
+                        subtitle = "When OFF, FriendPulse creates 3 clickable draft options for you first.",
+                        checked = settings.autoSendGlobal,
+                        onCheckedChange = viewModel::toggleAutoSendGlobal
+                    )
+
+                    HorizontalDivider()
+
+                    SettingsToggleRow(
+                        title = "Ignore Group Chats",
+                        subtitle = "Skip auto-replies in multi-person group conversations.",
+                        checked = settings.ignoreGroupChats,
+                        onCheckedChange = { ignore ->
+                            viewModel.updateSettings { it.copy(ignoreGroupChats = ignore) }
+                        }
+                    )
+
+                    HorizontalDivider()
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Reply Cooldown per Contact",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${cooldownSliderValue.roundToInt()}s",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            text = "Prevents double-texting when someone sends rapid back-to-back messages.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = cooldownSliderValue,
+                            onValueChange = { cooldownSliderValue = it },
+                            onValueChangeFinished = {
+                                viewModel.updateSettings {
+                                    it.copy(cooldownSeconds = cooldownSliderValue.roundToInt())
+                                }
+                            },
+                            valueRange = 0f..120f
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    SettingsToggleRow(
+                        title = "Quiet Hours",
+                        subtitle = "Pause automatic sending while you sleep (still saves message history).",
+                        checked = settings.quietHoursEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings { it.copy(quietHoursEnabled = enabled) }
+                        }
+                    )
+
+                    if (settings.quietHoursEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            HourPickerCard(
+                                label = "Start Hour",
+                                hour24 = settings.quietStartHour,
+                                onHourChange = { newHour ->
+                                    viewModel.updateSettings { it.copy(quietStartHour = newHour) }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            HourPickerCard(
+                                label = "End Hour",
+                                hour24 = settings.quietEndHour,
+                                onHourChange = { newHour ->
+                                    viewModel.updateSettings { it.copy(quietEndHour = newHour) }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+private fun HourPickerCard(
+    label: String,
+    hour24: Int,
+    onHourChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.small
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = formatHour24(hour24),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = { onHourChange((hour24 + 23) % 24) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Text("-")
+                }
+                OutlinedButton(
+                    onClick = { onHourChange((hour24 + 1) % 24) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Text("+")
+                }
+            }
+        }
+    }
+}
+
+private fun formatHour24(hour24: Int): String {
+    val h = hour24.coerceIn(0, 23)
+    val suffix = if (h < 12) "AM" else "PM"
+    val hour12 = when {
+        h == 0 -> 12
+        h > 12 -> h - 12
+        else -> h
+    }
+    return "$hour12:00 $suffix"
+}

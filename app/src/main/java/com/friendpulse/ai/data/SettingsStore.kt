@@ -1,0 +1,205 @@
+package com.friendpulse.ai.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.friendpulse.ai.model.AiProviderType
+import com.friendpulse.ai.model.AppSettings
+import com.friendpulse.ai.model.ReplyStyle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * SharedPreferences-backed store for app configuration and per-thread auto-reply cooldowns.
+ */
+class SettingsStore(context: Context) {
+
+    private val appContext: Context = context.applicationContext ?: context
+    private val settingsPrefs: SharedPreferences =
+        appContext.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+    private val cooldownPrefs: SharedPreferences =
+        appContext.getSharedPreferences(PREFS_COOLDOWNS, Context.MODE_PRIVATE)
+
+    private val settingsLock = Any()
+    private val cooldownTimestamps = ConcurrentHashMap<String, Long>()
+    private val _settings: MutableStateFlow<AppSettings>
+
+    init {
+        loadCooldownsFromPrefs()
+        _settings = MutableStateFlow(readSettingsFromPrefs())
+    }
+
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    fun observeSettings(): StateFlow<AppSettings> = settings
+
+    fun currentSettings(): AppSettings = _settings.value
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings {
+        val updated = synchronized(settingsLock) {
+            val current = _settings.value
+            val next = sanitizeSettings(transform(current))
+            writeSettingsToPrefs(next)
+            _settings.value = next
+            next
+        }
+        return updated
+    }
+
+    fun resetSettings(): AppSettings = updateSettings { AppSettings() }
+
+    fun getLastReplyTimestamp(threadId: String): Long = cooldownTimestamps[threadId] ?: 0L
+
+    fun recordReplyTimestamp(threadId: String, timestampMs: Long = System.currentTimeMillis()) {
+        if (threadId.isBlank()) return
+        cooldownTimestamps[threadId] = timestampMs
+        cooldownPrefs.edit().putLong(threadId, timestampMs).apply()
+    }
+
+    fun isCooldownActive(
+        threadId: String,
+        cooldownSeconds: Int = _settings.value.cooldownSeconds,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean = remainingCooldownSeconds(threadId, cooldownSeconds, nowMs) > 0L
+
+    fun remainingCooldownSeconds(
+        threadId: String,
+        cooldownSeconds: Int = _settings.value.cooldownSeconds,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        if (cooldownSeconds <= 0) return 0L
+        val lastReplyMs = cooldownTimestamps[threadId] ?: return 0L
+        val elapsedMs = nowMs - lastReplyMs
+        if (elapsedMs < 0L) return 0L
+        val remainingMs = (cooldownSeconds * 1000L) - elapsedMs
+        return if (remainingMs <= 0L) 0L else (remainingMs + 999L) / 1000L
+    }
+
+    fun clearCooldown(threadId: String) {
+        cooldownTimestamps.remove(threadId)
+        cooldownPrefs.edit().remove(threadId).apply()
+    }
+
+    fun getAllCooldownTimestamps(): Map<String, Long> = cooldownTimestamps.toMap()
+
+    private fun loadCooldownsFromPrefs() {
+        val cutoffMs = System.currentTimeMillis() - COOLDOWN_RETENTION_MS
+        val staleKeys = mutableListOf<String>()
+        for ((key, rawValue) in cooldownPrefs.all) {
+            val timestamp = (rawValue as? Number)?.toLong()
+            if (timestamp != null && timestamp >= cutoffMs) {
+                cooldownTimestamps[key] = timestamp
+            } else {
+                staleKeys.add(key)
+            }
+        }
+        if (staleKeys.isNotEmpty()) {
+            val editor = cooldownPrefs.edit()
+            staleKeys.forEach { editor.remove(it) }
+            editor.apply()
+        }
+    }
+
+    private fun readSettingsFromPrefs(): AppSettings {
+        val defaults = AppSettings()
+        return sanitizeSettings(
+            AppSettings(
+                masterAutoReplyEnabled = settingsPrefs.getBoolean(
+                    KEY_MASTER_AUTO_REPLY,
+                    defaults.masterAutoReplyEnabled
+                ),
+                autoSendGlobal = settingsPrefs.getBoolean(
+                    KEY_AUTO_SEND_GLOBAL,
+                    defaults.autoSendGlobal
+                ),
+                providerType = AiProviderType.fromName(
+                    settingsPrefs.getString(KEY_PROVIDER_TYPE, defaults.providerType.name),
+                    defaults.providerType
+                ),
+                apiKey = settingsPrefs.getString(KEY_API_KEY, defaults.apiKey).orEmpty(),
+                customBaseUrl = settingsPrefs.getString(KEY_CUSTOM_BASE_URL, defaults.customBaseUrl)
+                    .orEmpty(),
+                modelName = settingsPrefs.getString(KEY_MODEL_NAME, defaults.modelName).orEmpty(),
+                defaultStyle = ReplyStyle.fromName(
+                    settingsPrefs.getString(KEY_DEFAULT_STYLE, defaults.defaultStyle.name),
+                    defaults.defaultStyle
+                ),
+                defaultAgentId = settingsPrefs.getString(KEY_DEFAULT_AGENT_ID, defaults.defaultAgentId)
+                    ?.ifBlank { defaults.defaultAgentId }
+                    ?: defaults.defaultAgentId,
+                userDisplayName = settingsPrefs.getString(
+                    KEY_USER_DISPLAY_NAME,
+                    defaults.userDisplayName
+                ) ?: defaults.userDisplayName,
+                userPersonaNotes = settingsPrefs.getString(
+                    KEY_USER_PERSONA_NOTES,
+                    defaults.userPersonaNotes
+                ).orEmpty(),
+                cooldownSeconds = settingsPrefs.getInt(
+                    KEY_COOLDOWN_SECONDS,
+                    defaults.cooldownSeconds
+                ),
+                ignoreGroupChats = settingsPrefs.getBoolean(
+                    KEY_IGNORE_GROUP_CHATS,
+                    defaults.ignoreGroupChats
+                ),
+                quietHoursEnabled = settingsPrefs.getBoolean(
+                    KEY_QUIET_HOURS_ENABLED,
+                    defaults.quietHoursEnabled
+                ),
+                quietStartHour = settingsPrefs.getInt(KEY_QUIET_START_HOUR, defaults.quietStartHour),
+                quietEndHour = settingsPrefs.getInt(KEY_QUIET_END_HOUR, defaults.quietEndHour)
+            )
+        )
+    }
+
+    private fun writeSettingsToPrefs(settings: AppSettings) {
+        settingsPrefs.edit()
+            .putBoolean(KEY_MASTER_AUTO_REPLY, settings.masterAutoReplyEnabled)
+            .putBoolean(KEY_AUTO_SEND_GLOBAL, settings.autoSendGlobal)
+            .putString(KEY_PROVIDER_TYPE, settings.providerType.name)
+            .putString(KEY_API_KEY, settings.apiKey)
+            .putString(KEY_CUSTOM_BASE_URL, settings.customBaseUrl)
+            .putString(KEY_MODEL_NAME, settings.modelName)
+            .putString(KEY_DEFAULT_STYLE, settings.defaultStyle.name)
+            .putString(KEY_DEFAULT_AGENT_ID, settings.defaultAgentId)
+            .putString(KEY_USER_DISPLAY_NAME, settings.userDisplayName)
+            .putString(KEY_USER_PERSONA_NOTES, settings.userPersonaNotes)
+            .putInt(KEY_COOLDOWN_SECONDS, settings.cooldownSeconds)
+            .putBoolean(KEY_IGNORE_GROUP_CHATS, settings.ignoreGroupChats)
+            .putBoolean(KEY_QUIET_HOURS_ENABLED, settings.quietHoursEnabled)
+            .putInt(KEY_QUIET_START_HOUR, settings.quietStartHour)
+            .putInt(KEY_QUIET_END_HOUR, settings.quietEndHour)
+            .apply()
+    }
+
+    private fun sanitizeSettings(settings: AppSettings): AppSettings = settings.copy(
+        defaultAgentId = settings.defaultAgentId.ifBlank { "agent_buddy" },
+        cooldownSeconds = settings.cooldownSeconds.coerceAtLeast(0),
+        quietStartHour = settings.quietStartHour.coerceIn(0, 23),
+        quietEndHour = settings.quietEndHour.coerceIn(0, 23)
+    )
+
+    companion object {
+        private const val PREFS_SETTINGS = "friendpulse_settings"
+        private const val PREFS_COOLDOWNS = "friendpulse_cooldowns"
+        private const val COOLDOWN_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
+
+        private const val KEY_MASTER_AUTO_REPLY = "master_auto_reply_enabled"
+        private const val KEY_AUTO_SEND_GLOBAL = "auto_send_global"
+        private const val KEY_PROVIDER_TYPE = "provider_type"
+        private const val KEY_API_KEY = "api_key"
+        private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
+        private const val KEY_MODEL_NAME = "model_name"
+        private const val KEY_DEFAULT_STYLE = "default_style"
+        private const val KEY_DEFAULT_AGENT_ID = "default_agent_id"
+        private const val KEY_USER_DISPLAY_NAME = "user_display_name"
+        private const val KEY_USER_PERSONA_NOTES = "user_persona_notes"
+        private const val KEY_COOLDOWN_SECONDS = "cooldown_seconds"
+        private const val KEY_IGNORE_GROUP_CHATS = "ignore_group_chats"
+        private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
+        private const val KEY_QUIET_START_HOUR = "quiet_start_hour"
+        private const val KEY_QUIET_END_HOUR = "quiet_end_hour"
+    }
+}

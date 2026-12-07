@@ -1,0 +1,444 @@
+package com.friendpulse.ai.ai
+
+import com.friendpulse.ai.model.AiAgent
+import com.friendpulse.ai.model.AppSettings
+import com.friendpulse.ai.model.ChatMessage
+import com.friendpulse.ai.model.ConversationThread
+import com.friendpulse.ai.model.FriendChatEntry
+import com.friendpulse.ai.model.ReplyStyle
+import com.friendpulse.ai.model.ReplySuggestions
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AiEngineTest {
+
+    private fun buddyAgent(enabled: Boolean = true) = AiAgent(
+        id = "agent_buddy",
+        name = "Buddy",
+        emoji = "😊",
+        roleSummary = "Warm everyday friend",
+        systemPrompt = "Be warm and natural.",
+        replyStyle = ReplyStyle.FRIEND,
+        autoSend = true,
+        enabled = enabled,
+        isBuiltIn = true
+    )
+
+    private fun workAgent(enabled: Boolean = true) = AiAgent(
+        id = "agent_work",
+        name = "Work Shield",
+        emoji = "💼",
+        roleSummary = "Respectful work replies",
+        systemPrompt = "Be concise and polite.",
+        replyStyle = ReplyStyle.POLITE,
+        autoSend = false,
+        enabled = enabled,
+        isBuiltIn = true
+    )
+
+    @Test
+    fun selectAgent_prioritizesEnabledThreadAssignedAgent() {
+        val customMaya = AiAgent(
+            id = "custom_maya",
+            name = "Maya Bestie",
+            emoji = "✨",
+            roleSummary = "Custom friend agent",
+            systemPrompt = "Extra warm",
+            replyStyle = ReplyStyle.WITTY,
+            contactFilterCsv = "Maya",
+            triggerKeywordsCsv = "coffee",
+            isBuiltIn = false
+        )
+        val thread = ConversationThread(
+            id = "t1",
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            contactName = "Maya Patel",
+            assignedAgentId = "agent_work"
+        )
+
+        val selected = AgentRouter.selectAgent(
+            agents = listOf(buddyAgent(), workAgent(), customMaya),
+            thread = thread,
+            packageName = "com.whatsapp",
+            contactName = "Maya Patel",
+            incomingText = "Want to grab coffee?",
+            defaultAgentId = "agent_buddy"
+        )
+
+        assertEquals("agent_work", selected.id)
+    }
+
+    @Test
+    fun selectAgent_matchesContactFilterOverDefault() {
+        val momAgent = AiAgent(
+            id = "custom_mom",
+            name = "Family Care",
+            emoji = "💛",
+            roleSummary = "Gentle replies for family",
+            systemPrompt = "Always warm and reassuring.",
+            replyStyle = ReplyStyle.FRIEND,
+            contactFilterCsv = "Mom, Dad",
+            isBuiltIn = false
+        )
+
+        val selectedForMom = AgentRouter.selectAgent(
+            agents = listOf(buddyAgent(), workAgent(), momAgent),
+            thread = null,
+            packageName = "com.whatsapp",
+            contactName = "Mom",
+            incomingText = "Did you eat dinner yet?",
+            defaultAgentId = "agent_buddy"
+        )
+        val selectedForOther = AgentRouter.selectAgent(
+            agents = listOf(buddyAgent(), workAgent(), momAgent),
+            thread = null,
+            packageName = "com.whatsapp",
+            contactName = "Sam",
+            incomingText = "Did you eat dinner yet?",
+            defaultAgentId = "agent_buddy"
+        )
+
+        assertEquals("custom_mom", selectedForMom.id)
+        assertEquals("agent_buddy", selectedForOther.id)
+    }
+
+    @Test
+    fun selectAgent_matchesKeywordTriggerAndRespectsTargetPackages() {
+        val invoiceAgent = AiAgent(
+            id = "custom_invoice",
+            name = "Billing Guard",
+            emoji = "📄",
+            roleSummary = "Handles client invoices on WhatsApp",
+            systemPrompt = "Acknowledge billing inquiries politely.",
+            replyStyle = ReplyStyle.POLITE,
+            targetPackagesCsv = "com.whatsapp",
+            triggerKeywordsCsv = "invoice, payment",
+            isBuiltIn = false
+        )
+
+        val matchedOnWhatsapp = AgentRouter.selectAgent(
+            agents = listOf(buddyAgent(), invoiceAgent),
+            thread = null,
+            packageName = "com.whatsapp",
+            contactName = "Client Co",
+            incomingText = "Could you check the invoice from Monday?",
+            defaultAgentId = "agent_buddy"
+        )
+        val ignoredOnTelegram = AgentRouter.selectAgent(
+            agents = listOf(buddyAgent(), invoiceAgent),
+            thread = null,
+            packageName = "org.telegram.messenger",
+            contactName = "Client Co",
+            incomingText = "Could you check the invoice from Monday?",
+            defaultAgentId = "agent_buddy"
+        )
+
+        assertEquals("custom_invoice", matchedOnWhatsapp.id)
+        assertEquals("agent_buddy", ignoredOnTelegram.id)
+    }
+
+    @Test
+    fun selectAgent_skipsDisabledAgentsAndFallsBackCleanly() {
+        val disabledAssigned = workAgent(enabled = false)
+        val disabledFilter = AiAgent(
+            id = "custom_disabled",
+            name = "Disabled",
+            emoji = "🚫",
+            roleSummary = "Off",
+            systemPrompt = "Off",
+            contactFilterCsv = "Alex",
+            triggerKeywordsCsv = "hello",
+            enabled = false,
+            isBuiltIn = false
+        )
+        val thread = ConversationThread(
+            id = "t_disabled",
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            contactName = "Alex",
+            assignedAgentId = "agent_work"
+        )
+
+        val selected = AgentRouter.selectAgent(
+            agents = listOf(buddyAgent(enabled = true), disabledAssigned, disabledFilter),
+            thread = thread,
+            packageName = "com.whatsapp",
+            contactName = "Alex",
+            incomingText = "hello there",
+            defaultAgentId = "agent_buddy"
+        )
+        assertEquals("agent_buddy", selected.id)
+
+        val allDisabledFallback = AgentRouter.selectAgent(
+            agents = listOf(buddyAgent(enabled = false), disabledAssigned),
+            thread = thread,
+            packageName = "com.whatsapp",
+            contactName = "Alex",
+            incomingText = "hello there",
+            defaultAgentId = "agent_buddy"
+        )
+        assertEquals("agent_buddy", allDisabledFallback.id)
+    }
+
+    @Test
+    fun resolveReplyStyle_respectsThreadOverrideThenAgentOrSettingsDefault() {
+        val settings = AppSettings(defaultStyle = ReplyStyle.CHILL, defaultAgentId = "agent_buddy")
+        val buddy = buddyAgent()
+        val wittyAgent = AiAgent(
+            id = "custom_witty",
+            name = "Banter",
+            emoji = "⚡",
+            roleSummary = "Playful",
+            systemPrompt = "Joke lightly",
+            replyStyle = ReplyStyle.WITTY,
+            isBuiltIn = false
+        )
+
+        val threadOverride = ConversationThread(
+            id = "t1",
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            contactName = "Jordan",
+            preferredStyle = ReplyStyle.POLITE
+        )
+
+        assertEquals(ReplyStyle.POLITE, AgentRouter.resolveReplyStyle(buddy, threadOverride, settings))
+        assertEquals(ReplyStyle.CHILL, AgentRouter.resolveReplyStyle(buddy, null, settings))
+        assertEquals(ReplyStyle.WITTY, AgentRouter.resolveReplyStyle(wittyAgent, null, settings))
+    }
+
+    @Test
+    fun isWithinQuietHours_handlesOvernightWraparoundDaytimeAndDisabled() {
+        val overnight = AppSettings(quietHoursEnabled = true, quietStartHour = 23, quietEndHour = 7)
+        assertTrue(AgentRouter.isWithinQuietHours(overnight, 23))
+        assertTrue(AgentRouter.isWithinQuietHours(overnight, 0))
+        assertTrue(AgentRouter.isWithinQuietHours(overnight, 3))
+        assertTrue(AgentRouter.isWithinQuietHours(overnight, 6))
+        assertFalse(AgentRouter.isWithinQuietHours(overnight, 7))
+        assertFalse(AgentRouter.isWithinQuietHours(overnight, 14))
+        assertFalse(AgentRouter.isWithinQuietHours(overnight, 22))
+
+        val daytime = AppSettings(quietHoursEnabled = true, quietStartHour = 13, quietEndHour = 15)
+        assertFalse(AgentRouter.isWithinQuietHours(daytime, 12))
+        assertTrue(AgentRouter.isWithinQuietHours(daytime, 13))
+        assertTrue(AgentRouter.isWithinQuietHours(daytime, 14))
+        assertFalse(AgentRouter.isWithinQuietHours(daytime, 15))
+
+        val disabled = overnight.copy(quietHoursEnabled = false)
+        assertFalse(AgentRouter.isWithinQuietHours(disabled, 2))
+        assertFalse(AgentRouter.isWithinQuietHours(disabled, 23))
+    }
+
+    @Test
+    fun generateAutoReply_allReplyStylesProduceDistinctNonBlankResponses() {
+        val agent = buddyAgent().copy(customStyleNote = "Keep it super genuine")
+        val history = listOf(
+            ChatMessage(
+                threadId = "t1",
+                senderName = "Jordan",
+                isIncoming = true,
+                text = "Hey! Are we still on for coffee later?"
+            )
+        )
+
+        val samples = listOf(
+            "Hey where are you?",
+            "Can you send the project report?",
+            "Hey!"
+        )
+
+        for (incoming in samples) {
+            val primaries = ReplyStyle.entries.map { style ->
+                val result = OfflineFriendBrain.generateAutoReply(
+                    contactName = "Jordan Lee",
+                    incomingText = incoming,
+                    history = history,
+                    agent = agent,
+                    style = style,
+                    userDisplayName = "Surya"
+                )
+                assertTrue("primaryReply blank for $style", result.primaryReply.isNotBlank())
+                assertTrue("friendOption blank", result.friendOption.isNotBlank())
+                assertTrue("chillOption blank", result.chillOption.isNotBlank())
+                assertTrue("politeOption blank", result.politeOption.isNotBlank())
+                assertEquals(
+                    "Selectable 3 options must be distinct for '$incoming'",
+                    3,
+                    setOf(result.friendOption, result.chillOption, result.politeOption).size
+                )
+                result.primaryReply
+            }
+
+            assertEquals(
+                "All 6 ReplyStyle values must produce distinct replies for '$incoming'",
+                ReplyStyle.entries.size,
+                primaries.toSet().size
+            )
+        }
+    }
+
+    @Test
+    fun generateFriendChatReply_referencesAttachedPastConversationMemory() {
+        val thread = ConversationThread(
+            id = "wa_elena",
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            contactName = "Elena Vance"
+        )
+        val referencedHistory = listOf(
+            ChatMessage(
+                threadId = thread.id,
+                senderName = "Elena Vance",
+                isIncoming = true,
+                text = "Hey! Sorry I went quiet this week, work got chaotic."
+            ),
+            ChatMessage(
+                threadId = thread.id,
+                senderName = "Elena Vance",
+                isIncoming = true,
+                text = "Want to grab ramen on Friday night to catch up?"
+            )
+        )
+
+        val replyAdvice = OfflineFriendBrain.generateFriendChatReply(
+            userMessage = "How should I reply to her?",
+            agent = buddyAgent(),
+            history = emptyList(),
+            referencedThread = thread,
+            referencedHistory = referencedHistory,
+            userDisplayName = "Surya"
+        )
+
+        assertTrue(replyAdvice.contains("Elena", ignoreCase = true))
+        assertTrue(replyAdvice.contains("WhatsApp", ignoreCase = true))
+        assertTrue(replyAdvice.contains("ramen", ignoreCase = true))
+
+        val summaryReply = OfflineFriendBrain.generateFriendChatReply(
+            userMessage = "Can you summarize this chat?",
+            agent = buddyAgent(),
+            history = listOf(
+                FriendChatEntry(
+                    sessionKey = "s1",
+                    agentId = "agent_buddy",
+                    agentName = "Buddy",
+                    isUser = true,
+                    text = "Hey Buddy",
+                    referencedThreadId = thread.id
+                )
+            ),
+            referencedThread = thread,
+            referencedHistory = referencedHistory,
+            userDisplayName = "Surya"
+        )
+
+        assertTrue(summaryReply.contains("Elena", ignoreCase = true))
+        assertTrue(summaryReply.contains("2 saved message", ignoreCase = true))
+    }
+
+    @Test
+    fun parseSuggestionsJson_handlesCleanFencedAndMalformedOutputs() {
+        val client = AiProviderClient()
+        val fallback = ReplySuggestions(
+            primaryReply = "Fallback primary",
+            friendOption = "Fallback friend",
+            chillOption = "Fallback chill",
+            politeOption = "Fallback polite",
+            providerUsed = "Offline Friend Brain"
+        )
+
+        val cleanJson = """
+            {
+              "primary": "On my way in 5 mins!",
+              "friend": "Heading out right now, see you soon!",
+              "chill": "omw in 5",
+              "polite": "Thank you for waiting — I am on my way and will arrive shortly."
+            }
+        """.trimIndent()
+        val cleanParsed = client.parseSuggestionsJson(cleanJson, fallback, "Gemini Free")
+        assertFalse(cleanParsed.usedFallback)
+        assertNull(cleanParsed.errorNote)
+        assertEquals("On my way in 5 mins!", cleanParsed.primaryReply)
+        assertEquals("Heading out right now, see you soon!", cleanParsed.friendOption)
+        assertEquals("omw in 5", cleanParsed.chillOption)
+        assertEquals("Thank you for waiting — I am on my way and will arrive shortly.", cleanParsed.politeOption)
+        assertEquals("Gemini Free", cleanParsed.providerUsed)
+
+        val fencedJson = """
+            Here are your replies:
+            ```json
+            {
+              "primary": "Sure thing, sending it shortly!",
+              "friend": "Gotcha, sending it over in a sec!",
+              "chill": "yep sending soon",
+              "polite": "Certainly, I will send that over shortly."
+            }
+            ```
+        """.trimIndent()
+        val fencedParsed = client.parseSuggestionsJson(fencedJson, fallback, "Groq Free")
+        assertFalse(fencedParsed.usedFallback)
+        assertEquals("Sure thing, sending it shortly!", fencedParsed.primaryReply)
+        assertEquals("yep sending soon", fencedParsed.chillOption)
+
+        val malformed = client.parseSuggestionsJson("Sorry, I cannot respond in JSON today.", fallback, "Groq Free")
+        assertTrue(malformed.usedFallback)
+        assertNotNull(malformed.errorNote)
+        assertEquals(fallback.primaryReply, malformed.primaryReply)
+        assertEquals(fallback.friendOption, malformed.friendOption)
+        assertEquals(fallback.chillOption, malformed.chillOption)
+        assertEquals(fallback.politeOption, malformed.politeOption)
+
+        val emptyJson = client.parseSuggestionsJson("{}", fallback, "Groq Free")
+        assertTrue(emptyJson.usedFallback)
+        assertNotNull(emptyJson.errorNote)
+        assertEquals(fallback.primaryReply, emptyJson.primaryReply)
+
+        val nullFieldJson = """{"primary": "Hey there!", "friend": "Hey there!", "chill": null, "polite": null}"""
+        val nullParsed = client.parseSuggestionsJson(nullFieldJson, fallback, "Gemini Free")
+        assertFalse(nullParsed.usedFallback)
+        assertEquals("Hey there!", nullParsed.primaryReply)
+        assertEquals(fallback.chillOption, nullParsed.chillOption)
+        assertEquals(fallback.politeOption, nullParsed.politeOption)
+    }
+
+    @Test
+    fun promptBuilder_includesMemoryAndDeduplicatesTrailingUserTurn() {
+        val settings = AppSettings(userDisplayName = "Surya", userPersonaNotes = "Warm, concise")
+        val thread = ConversationThread(
+            id = "t_ref",
+            packageName = "org.telegram.messenger",
+            appName = "Telegram",
+            contactName = "Noah"
+        )
+        val history = listOf(
+            ChatMessage(threadId = "t_ref", senderName = "Noah", isIncoming = true, text = "Need help moving Sunday?")
+        )
+
+        val autoUserPrompt = PromptBuilder.buildAutoReplyUserPrompt("Noah", "Telegram", history, "Still free at 2pm?")
+        assertTrue(autoUserPrompt.contains("\"primary\""))
+        assertTrue(autoUserPrompt.contains("\"friend\""))
+        assertTrue(autoUserPrompt.contains("\"chill\""))
+        assertTrue(autoUserPrompt.contains("\"polite\""))
+        assertTrue(autoUserPrompt.contains("Still free at 2pm?"))
+
+        val friendSystem = PromptBuilder.buildFriendChatSystemPrompt(settings, buddyAgent(), thread, history)
+        assertTrue(friendSystem.contains("Noah"))
+        assertTrue(friendSystem.contains("Telegram"))
+        assertTrue(friendSystem.contains("Need help moving Sunday?"))
+
+        val friendEntries = listOf(
+            FriendChatEntry(sessionKey = "s", agentId = "agent_buddy", agentName = "Buddy", isUser = true, text = "Hey Buddy"),
+            FriendChatEntry(sessionKey = "s", agentId = "agent_buddy", agentName = "Buddy", isUser = false, text = "Hey Surya!"),
+            FriendChatEntry(sessionKey = "s", agentId = "agent_buddy", agentName = "Buddy", isUser = true, text = "Thoughts on Noah?")
+        )
+        val messages = PromptBuilder.buildFriendChatMessagesList(friendEntries, "Thoughts on Noah?")
+        assertEquals(3, messages.size)
+        assertEquals("user" to "Hey Buddy", messages[0])
+        assertEquals("assistant" to "Hey Surya!", messages[1])
+        assertEquals("user" to "Thoughts on Noah?", messages[2])
+    }
+}
