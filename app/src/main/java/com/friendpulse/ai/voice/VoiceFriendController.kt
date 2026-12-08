@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +16,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.friendpulse.ai.ai.ElevenLabsTtsClient
 import com.friendpulse.ai.ai.VoiceCommandHelper
 import com.friendpulse.ai.data.SettingsStore
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 enum class VoiceState {
@@ -60,7 +64,16 @@ class VoiceFriendController(
     private val _statusNote = MutableStateFlow<String?>(null)
     val statusNote: StateFlow<String?> = _statusNote.asStateFlow()
 
+    private val _isMuted = MutableStateFlow(false)
+    val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
+
+    private val _callStartedAtMs = MutableStateFlow<Long?>(null)
+    val callStartedAtMs: StateFlow<Long?> = _callStartedAtMs.asStateFlow()
+
+    private val elevenLabsClient = ElevenLabsTtsClient()
+
     private data class QueuedSpeech(
+        val rawText: String,
         val spokenText: String,
         val languageTag: String,
         val token: Long,
@@ -69,6 +82,10 @@ class VoiceFriendController(
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var activeTempAudioFile: File? = null
+    private var activeMediaCompletion: (() -> Unit)? = null
+    private var ttsSynthesisJob: Job? = null
     private var ttsInitializing = false
     private var ttsReady = false
     private var ttsFailed = false
@@ -96,16 +113,60 @@ class VoiceFriendController(
     fun isSpeechRecognitionAvailable(): Boolean =
         SpeechRecognizer.isRecognitionAvailable(appContext)
 
+    fun startCallSession(onTranscript: suspend (String) -> String) {
+        _isMuted.value = false
+        _callStartedAtMs.value = System.currentTimeMillis()
+        startContinuousVoice(onTranscript)
+    }
+
+    fun endCallSession() {
+        _callStartedAtMs.value = null
+        _isMuted.value = false
+        stopVoice(speakGoodbye = false)
+    }
+
+    fun toggleMute(): Boolean {
+        val nextMuted = !_isMuted.value
+        _isMuted.value = nextMuted
+        runOnMain {
+            if (nextMuted) {
+                cancelScheduledRestart()
+                destroyRecognizer()
+                if (_voiceState.value == VoiceState.LISTENING) {
+                    _voiceState.value = VoiceState.IDLE
+                }
+                if (_continuousMode.value) {
+                    _statusNote.value = "Mic Muted"
+                }
+            } else if (_continuousMode.value) {
+                _statusNote.value = "Listening... (say 'stop' to end)"
+                if (_voiceState.value == VoiceState.IDLE &&
+                    transcriptJob?.isActive != true &&
+                    ttsSynthesisJob?.isActive != true &&
+                    activeUtteranceId == null &&
+                    mediaPlayer == null
+                ) {
+                    startListeningCycle(sessionToken)
+                }
+            }
+        }
+        return nextMuted
+    }
+
     fun startContinuousVoice(onTranscript: suspend (String) -> String) {
         runOnMain {
             if (!hasRecordAudioPermission()) {
                 _continuousMode.value = false
+                _callStartedAtMs.value = null
+                _isMuted.value = false
                 _voiceState.value = VoiceState.IDLE
                 _statusNote.value = "Grant Mic permission in FriendPulse AI"
                 return@runOnMain
             }
             if (!isSpeechRecognitionAvailable()) {
                 _continuousMode.value = false
+                _callStartedAtMs.value = null
+                _isMuted.value = false
                 _voiceState.value = VoiceState.IDLE
                 _statusNote.value = "Speech recognition service is unavailable on this device"
                 return@runOnMain
@@ -117,14 +178,14 @@ class VoiceFriendController(
             transcriptJob?.cancel()
             transcriptJob = null
             destroyRecognizer()
-            stopTtsPlaybackOnly()
+            stopSpeakingInternal()
 
             activeTranscriptHandler = onTranscript
             consecutiveRecoverableErrors = 0
             consecutiveHardErrors = 0
             _lastHeardText.value = ""
             _continuousMode.value = true
-            _statusNote.value = "Listening... (say 'stop' to end)"
+            _statusNote.value = if (_isMuted.value) "Mic Muted" else "Listening... (say 'stop' to end)"
 
             ensureTtsInitialized()
             startListeningCycle(myToken)
@@ -151,8 +212,19 @@ class VoiceFriendController(
         }
     }
 
+    fun stopSpeaking() {
+        runOnMain {
+            stopSpeakingInternal()
+            if (_voiceState.value == VoiceState.SPEAKING) {
+                _voiceState.value = VoiceState.IDLE
+            }
+        }
+    }
+
     fun stopVoice(speakGoodbye: Boolean = false) {
         _continuousMode.value = false
+        _callStartedAtMs.value = null
+        _isMuted.value = false
         runOnMain {
             sessionToken++
             recognizerAttemptId++
@@ -174,7 +246,7 @@ class VoiceFriendController(
                     }
                 }
             } else {
-                stopTtsPlaybackOnly()
+                stopSpeakingInternal()
                 _voiceState.value = VoiceState.IDLE
                 _statusNote.value = null
             }
@@ -183,6 +255,8 @@ class VoiceFriendController(
 
     fun release() {
         _continuousMode.value = false
+        _callStartedAtMs.value = null
+        _isMuted.value = false
         runOnMain {
             sessionToken++
             cancelScheduledRestart()
@@ -190,7 +264,7 @@ class VoiceFriendController(
             transcriptJob = null
             activeTranscriptHandler = null
             destroyRecognizer()
-            stopTtsPlaybackOnly()
+            stopSpeakingInternal()
             try {
                 textToSpeech?.shutdown()
             } catch (_: Throwable) {
@@ -206,6 +280,13 @@ class VoiceFriendController(
 
     private fun startListeningCycle(myToken: Long) {
         if (!_continuousMode.value || myToken != sessionToken) return
+        if (_isMuted.value) {
+            if (_voiceState.value == VoiceState.LISTENING) {
+                _voiceState.value = VoiceState.IDLE
+            }
+            _statusNote.value = "Mic Muted"
+            return
+        }
         if (!hasRecordAudioPermission()) {
             _statusNote.value = "Grant Mic permission in FriendPulse AI"
             stopVoice(speakGoodbye = false)
@@ -397,6 +478,11 @@ class VoiceFriendController(
     private fun scheduleRestartListening(myToken: Long, delayMs: Long) {
         cancelScheduledRestart()
         if (!isActiveSession(myToken)) return
+        if (_isMuted.value) {
+            _voiceState.value = VoiceState.IDLE
+            _statusNote.value = "Mic Muted"
+            return
+        }
         val runnable = Runnable {
             pendingRestartRunnable = null
             if (isActiveSession(myToken)) {
@@ -522,15 +608,82 @@ class VoiceFriendController(
         onComplete: (() -> Unit)?
     ) {
         cancelScheduledRestart()
+        stopSpeakingInternal()
+
         val spokenText = VoiceCommandHelper.sanitizeForSpeech(rawText)
         if (spokenText.isEmpty()) {
             onComplete?.invoke()
             return
         }
 
+        val settings = settingsStore.currentSettings()
+        val useElevenLabs = settings.elevenLabsEnabled &&
+            settings.elevenLabsApiKey.isNotBlank() &&
+            settings.elevenLabsVoiceId.isNotBlank()
+
+        if (useElevenLabs) {
+            _voiceState.value = VoiceState.SPEAKING
+            if (_continuousMode.value) {
+                _statusNote.value = "Speaking (ElevenLabs)..."
+            }
+            ttsSynthesisJob = controllerScope.launch {
+                val mp3Result = withContext(Dispatchers.IO) {
+                    val bytesResult = elevenLabsClient.synthesizeSpeechMp3(
+                        apiKey = settings.elevenLabsApiKey,
+                        voiceId = settings.elevenLabsVoiceId,
+                        text = spokenText,
+                        modelId = settings.elevenLabsModelId.ifBlank { "eleven_multilingual_v2" }
+                    )
+                    bytesResult.mapCatching { bytes ->
+                        val tempFile = File(
+                            appContext.cacheDir,
+                            "fp_tts_${System.currentTimeMillis()}.mp3"
+                        )
+                        tempFile.writeBytes(bytes)
+                        tempFile
+                    }
+                }
+
+                val file = mp3Result.getOrNull()
+                if (token != sessionToken) {
+                    if (file != null) {
+                        runCatching { if (file.exists()) file.delete() }
+                    }
+                    return@launch
+                }
+
+                if (file != null) {
+                    playMp3WithMediaPlayer(
+                        mp3File = file,
+                        rawText = rawText,
+                        spokenText = spokenText,
+                        token = token,
+                        onComplete = onComplete
+                    )
+                } else {
+                    Log.w(
+                        TAG,
+                        "ElevenLabs synthesis failed; falling back to device TTS: ${mp3Result.exceptionOrNull()?.message}"
+                    )
+                    speakWithAndroidTts(rawText, spokenText, token, onComplete)
+                }
+            }
+            return
+        }
+
+        speakWithAndroidTts(rawText, spokenText, token, onComplete)
+    }
+
+    private fun speakWithAndroidTts(
+        rawText: String,
+        spokenText: String,
+        token: Long,
+        onComplete: (() -> Unit)?
+    ) {
         val configuredTag = settingsStore.currentSettings().voiceLanguageTag
         val preferredTag = VoiceCommandHelper.preferredTtsLanguageTag(rawText, configuredTag)
         val request = QueuedSpeech(
+            rawText = rawText,
             spokenText = spokenText,
             languageTag = preferredTag,
             token = token,
@@ -552,6 +705,98 @@ class VoiceFriendController(
         speakWithReadyTts(request)
     }
 
+    private fun playMp3WithMediaPlayer(
+        mp3File: File,
+        rawText: String,
+        spokenText: String,
+        token: Long,
+        onComplete: (() -> Unit)?
+    ) {
+        stopMediaPlayerAndTempFile()
+        activeTempAudioFile = mp3File
+        activeMediaCompletion = onComplete
+
+        val player = MediaPlayer()
+        mediaPlayer = player
+        var finished = false
+
+        fun finishPlayback() {
+            if (finished) return
+            finished = true
+            if (mediaPlayer === player) {
+                mediaPlayer = null
+            }
+            releaseMediaPlayerAndFile(player, mp3File)
+            val cb = activeMediaCompletion
+            activeMediaCompletion = null
+            if (token == sessionToken) {
+                cb?.invoke()
+            }
+        }
+
+        try {
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            player.setDataSource(mp3File.absolutePath)
+            player.setOnPreparedListener { preparedPlayer ->
+                if (finished || token != sessionToken) {
+                    finishPlayback()
+                    return@setOnPreparedListener
+                }
+                _voiceState.value = VoiceState.SPEAKING
+                if (_continuousMode.value) {
+                    _statusNote.value = "Speaking (ElevenLabs)..."
+                }
+                try {
+                    preparedPlayer.start()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "MediaPlayer start failed; falling back to device TTS", t)
+                    if (!finished) {
+                        finished = true
+                        if (mediaPlayer === player) mediaPlayer = null
+                        releaseMediaPlayerAndFile(player, mp3File)
+                        activeMediaCompletion = null
+                        if (token == sessionToken) {
+                            speakWithAndroidTts(rawText, spokenText, token, onComplete)
+                        }
+                    }
+                }
+            }
+            player.setOnCompletionListener {
+                runOnMain { finishPlayback() }
+            }
+            player.setOnErrorListener { _, what, extra ->
+                Log.w(TAG, "MediaPlayer error what=$what extra=$extra; falling back to device TTS")
+                runOnMain {
+                    if (!finished) {
+                        finished = true
+                        if (mediaPlayer === player) mediaPlayer = null
+                        releaseMediaPlayerAndFile(player, mp3File)
+                        activeMediaCompletion = null
+                        if (token == sessionToken) {
+                            speakWithAndroidTts(rawText, spokenText, token, onComplete)
+                        }
+                    }
+                }
+                true
+            }
+            player.prepareAsync()
+        } catch (t: Throwable) {
+            Log.w(TAG, "MediaPlayer setup failed; falling back to device TTS", t)
+            finished = true
+            if (mediaPlayer === player) mediaPlayer = null
+            releaseMediaPlayerAndFile(player, mp3File)
+            activeMediaCompletion = null
+            if (token == sessionToken) {
+                speakWithAndroidTts(rawText, spokenText, token, onComplete)
+            }
+        }
+    }
+
     private fun speakWithReadyTts(request: QueuedSpeech) {
         val tts = textToSpeech
         if (tts == null || !ttsReady) {
@@ -559,17 +804,18 @@ class VoiceFriendController(
             return
         }
 
+        var chosenLocale = Locale.forLanguageTag(request.languageTag)
         try {
-            val targetLocale = Locale.forLanguageTag(request.languageTag)
-            val availability = tts.isLanguageAvailable(targetLocale)
+            val availability = tts.isLanguageAvailable(chosenLocale)
             if (availability >= TextToSpeech.LANG_AVAILABLE) {
-                tts.language = targetLocale
+                tts.language = chosenLocale
             } else {
-                val fallbackLocale = Locale.forLanguageTag("en-IN")
-                if (tts.isLanguageAvailable(fallbackLocale) >= TextToSpeech.LANG_AVAILABLE) {
-                    tts.language = fallbackLocale
+                chosenLocale = Locale.forLanguageTag("en-IN")
+                if (tts.isLanguageAvailable(chosenLocale) >= TextToSpeech.LANG_AVAILABLE) {
+                    tts.language = chosenLocale
                 }
             }
+            applyWarmFemaleVoice(tts, chosenLocale)
         } catch (_: Throwable) {
             // Keep default TTS locale if OEM throws on locale check
         }
@@ -590,6 +836,94 @@ class VoiceFriendController(
         }
         if (result == TextToSpeech.ERROR) {
             completeUtteranceIfMatching(utteranceId)
+        }
+    }
+
+    private fun applyWarmFemaleVoice(tts: TextToSpeech, targetLocale: Locale) {
+        var matchedFemaleVoice = false
+        try {
+            val voices = tts.voices
+            if (!voices.isNullOrEmpty()) {
+                val langMatches = voices.filter { v ->
+                    v.locale != null &&
+                        v.locale.language.equals(targetLocale.language, ignoreCase = true)
+                }
+                val sortedMatches = langMatches.sortedWith(
+                    compareByDescending<android.speech.tts.Voice> {
+                        it.locale?.country.equals(targetLocale.country, ignoreCase = true)
+                    }.thenBy { it.isNetworkConnectionRequired }
+                )
+                val femaleVoice = sortedMatches.firstOrNull { v ->
+                    val name = v.name.lowercase(Locale.ROOT)
+                    val features = v.features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
+                    name.contains("female") ||
+                        name.contains("woman") ||
+                        name.contains("girl") ||
+                        name.contains("-sfg") ||
+                        name.contains("-iob") ||
+                        name.contains("-inb") ||
+                        name.contains("-enc") ||
+                        name.contains("-ene") ||
+                        features.contains("female")
+                }
+                if (femaleVoice != null) {
+                    tts.voice = femaleVoice
+                    matchedFemaleVoice = true
+                }
+            }
+        } catch (_: Throwable) {
+            // Some OEM TTS engines throw when inspecting voices
+        }
+        try {
+            tts.setPitch(if (matchedFemaleVoice) 1.0f else 1.05f)
+        } catch (_: Throwable) {
+            // Ignore pitch unsupported
+        }
+    }
+
+    private fun stopSpeakingInternal() {
+        ttsSynthesisJob?.cancel()
+        ttsSynthesisJob = null
+        stopMediaPlayerAndTempFile()
+        stopTtsPlaybackOnly()
+    }
+
+    private fun stopMediaPlayerAndTempFile() {
+        activeMediaCompletion = null
+        val player = mediaPlayer
+        mediaPlayer = null
+        val file = activeTempAudioFile
+        activeTempAudioFile = null
+        if (player != null) {
+            releaseMediaPlayerAndFile(player, file)
+        } else if (file != null) {
+            runCatching { if (file.exists()) file.delete() }
+        }
+    }
+
+    private fun releaseMediaPlayerAndFile(player: MediaPlayer, file: File?) {
+        try {
+            if (player.isPlaying) {
+                player.stop()
+            }
+        } catch (_: Throwable) {
+            // Safe no-op
+        }
+        try {
+            player.reset()
+        } catch (_: Throwable) {
+            // Safe no-op
+        }
+        try {
+            player.release()
+        } catch (_: Throwable) {
+            // Safe no-op
+        }
+        if (activeTempAudioFile == file) {
+            activeTempAudioFile = null
+        }
+        if (file != null) {
+            runCatching { if (file.exists()) file.delete() }
         }
     }
 

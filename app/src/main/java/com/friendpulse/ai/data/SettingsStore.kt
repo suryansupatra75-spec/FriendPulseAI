@@ -173,7 +173,23 @@ class SettingsStore(context: Context) {
                 voiceLanguageTag = settingsPrefs.getString(
                     KEY_VOICE_LANGUAGE_TAG,
                     defaults.voiceLanguageTag
-                )?.ifBlank { defaults.voiceLanguageTag } ?: defaults.voiceLanguageTag
+                )?.ifBlank { defaults.voiceLanguageTag } ?: defaults.voiceLanguageTag,
+                elevenLabsEnabled = settingsPrefs.getBoolean(
+                    KEY_ELEVEN_LABS_ENABLED,
+                    defaults.elevenLabsEnabled
+                ),
+                elevenLabsApiKey = settingsPrefs.getString(
+                    KEY_ELEVEN_LABS_API_KEY,
+                    defaults.elevenLabsApiKey
+                ).orEmpty(),
+                elevenLabsVoiceId = settingsPrefs.getString(
+                    KEY_ELEVEN_LABS_VOICE_ID,
+                    defaults.elevenLabsVoiceId
+                )?.ifBlank { defaults.elevenLabsVoiceId } ?: defaults.elevenLabsVoiceId,
+                elevenLabsModelId = settingsPrefs.getString(
+                    KEY_ELEVEN_LABS_MODEL_ID,
+                    defaults.elevenLabsModelId
+                )?.ifBlank { defaults.elevenLabsModelId } ?: defaults.elevenLabsModelId
             )
         )
     }
@@ -200,6 +216,10 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_FLOATING_ISLAND_MODE, settings.floatingIslandMode)
             .putBoolean(KEY_VOICE_AUTO_SPEAK, settings.voiceAutoSpeakTextReplies)
             .putString(KEY_VOICE_LANGUAGE_TAG, settings.voiceLanguageTag)
+            .putBoolean(KEY_ELEVEN_LABS_ENABLED, settings.elevenLabsEnabled)
+            .putString(KEY_ELEVEN_LABS_API_KEY, settings.elevenLabsApiKey)
+            .putString(KEY_ELEVEN_LABS_VOICE_ID, settings.elevenLabsVoiceId)
+            .putString(KEY_ELEVEN_LABS_MODEL_ID, settings.elevenLabsModelId)
             .apply()
     }
 
@@ -236,5 +256,9 @@ class SettingsStore(context: Context) {
         private const val KEY_FLOATING_ISLAND_MODE = "floating_island_mode"
         private const val KEY_VOICE_AUTO_SPEAK = "voice_auto_speak"
         private const val KEY_VOICE_LANGUAGE_TAG = "voice_language_tag"
+        private const val KEY_ELEVEN_LABS_ENABLED = "eleven_labs_enabled"
+        private const val KEY_ELEVEN_LABS_API_KEY = "eleven_labs_api_key"
+        private const val KEY_ELEVEN_LABS_VOICE_ID = "eleven_labs_voice_id"
+        private const val KEY_ELEVEN_LABS_MODEL_ID = "eleven_labs_model_id"
     }
 }

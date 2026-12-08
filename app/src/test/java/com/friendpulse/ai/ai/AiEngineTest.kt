@@ -8,6 +8,7 @@ import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -707,5 +708,47 @@ class AiEngineTest {
         assertEquals("en-IN", VoiceCommandHelper.preferredTtsLanguageTag("Haan bhai sab badhiya", "en-IN"))
         assertEquals("en-US", VoiceCommandHelper.preferredTtsLanguageTag("Good morning!", "en-US"))
         assertEquals("en-IN", VoiceCommandHelper.preferredTtsLanguageTag("Hello!", ""))
+    }
+
+    @Test
+    fun elevenLabsTtsClient_buildsValidTtsPayload() {
+        val client = ElevenLabsTtsClient()
+        val payloadJson = client.buildTtsPayload("  Hey there, I'm on the line!  ")
+        val root = JSONObject(payloadJson)
+        assertEquals("Hey there, I'm on the line!", root.getString("text"))
+        assertEquals("eleven_multilingual_v2", root.getString("model_id"))
+
+        val voiceSettings = root.getJSONObject("voice_settings")
+        assertEquals(0.45, voiceSettings.getDouble("stability"), 0.0001)
+        assertEquals(0.78, voiceSettings.getDouble("similarity_boost"), 0.0001)
+        assertEquals(0.35, voiceSettings.getDouble("style"), 0.0001)
+
+        val customPayload = JSONObject(client.buildTtsPayload("Hello", ""))
+        assertEquals("eleven_multilingual_v2", customPayload.getString("model_id"))
+    }
+
+    @Test
+    fun promptBuilder_includesSpokenCallModeInstructionsWhenEnabled() {
+        val settings = AppSettings(userDisplayName = "Surya")
+        val regularPrompt = PromptBuilder.buildFriendChatSystemPrompt(
+            settings = settings,
+            agent = buddyAgent(),
+            referencedThread = null,
+            referencedHistory = emptyList(),
+            userMessage = "Hey Buddy",
+            spokenCallMode = false
+        )
+        assertFalse(regularPrompt.contains("LIVE VOICE PHONE CALL"))
+
+        val callPrompt = PromptBuilder.buildFriendChatSystemPrompt(
+            settings = settings,
+            agent = buddyAgent(),
+            referencedThread = null,
+            referencedHistory = emptyList(),
+            userMessage = "Hey Buddy",
+            spokenCallMode = true
+        )
+        assertTrue(callPrompt.contains("LIVE VOICE PHONE CALL"))
+        assertTrue(callPrompt.contains("Never use markdown, bullet points, asterisks, or emojis."))
     }
 }

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.friendpulse.ai.model.AiProviderType
+import com.friendpulse.ai.model.ELEVEN_LABS_FEMALE_PRESETS
 import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.ui.MainUiState
@@ -70,6 +71,7 @@ fun SettingsScreen(
 ) {
     val settings = uiState.settings
     var showApiKey by remember { mutableStateOf(false) }
+    var showElevenLabsKey by remember { mutableStateOf(false) }
     var showFreeKeyGuide by remember { mutableStateOf(false) }
     var cooldownSliderValue by remember(settings.cooldownSeconds) {
         mutableFloatStateOf(settings.cooldownSeconds.toFloat().coerceIn(0f, 120f))
@@ -500,6 +502,145 @@ fun SettingsScreen(
                                 selected = settings.voiceLanguageTag == tag,
                                 onClick = { viewModel.updateVoiceLanguageTag(tag) },
                                 label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c. Girl Voice & ElevenLabs API
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Girl Voice & ElevenLabs API",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    SettingsToggleRow(
+                        title = "Enable ElevenLabs Natural Voice",
+                        subtitle = "Uses ultra-natural ElevenLabs female voices during calls & replies (falls back to device female voice if offline).",
+                        checked = settings.elevenLabsEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateElevenLabsSettings(
+                                enabled = enabled,
+                                apiKey = settings.elevenLabsApiKey,
+                                voiceId = settings.elevenLabsVoiceId,
+                                modelId = settings.elevenLabsModelId
+                            )
+                        }
+                    )
+
+                    OutlinedTextField(
+                        value = settings.elevenLabsApiKey,
+                        onValueChange = { key ->
+                            viewModel.updateElevenLabsSettings(
+                                enabled = settings.elevenLabsEnabled,
+                                apiKey = key,
+                                voiceId = settings.elevenLabsVoiceId,
+                                modelId = settings.elevenLabsModelId
+                            )
+                        },
+                        label = { Text("ElevenLabs API Key") },
+                        singleLine = true,
+                        visualTransformation = if (showElevenLabsKey) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showElevenLabsKey = !showElevenLabsKey }) {
+                                Icon(
+                                    imageVector = if (showElevenLabsKey) {
+                                        Icons.Filled.VisibilityOff
+                                    } else {
+                                        Icons.Filled.Visibility
+                                    },
+                                    contentDescription = "Toggle ElevenLabs key visibility"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text(
+                        text = "Female Voice Presets",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ELEVEN_LABS_FEMALE_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = settings.elevenLabsVoiceId == preset.voiceId,
+                                onClick = {
+                                    viewModel.updateElevenLabsSettings(
+                                        enabled = settings.elevenLabsEnabled,
+                                        apiKey = settings.elevenLabsApiKey,
+                                        voiceId = preset.voiceId,
+                                        modelId = settings.elevenLabsModelId
+                                    )
+                                },
+                                label = { Text("${preset.name} (${preset.description})") }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = settings.elevenLabsVoiceId,
+                        onValueChange = { voiceId ->
+                            viewModel.updateElevenLabsSettings(
+                                enabled = settings.elevenLabsEnabled,
+                                apiKey = settings.elevenLabsApiKey,
+                                voiceId = voiceId,
+                                modelId = settings.elevenLabsModelId
+                            )
+                        },
+                        label = { Text("Custom ElevenLabs Voice ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Button(
+                        onClick = viewModel::testElevenLabsVoice,
+                        enabled = !uiState.isTestingElevenLabs,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (uiState.isTestingElevenLabs) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Testing Voice Key...")
+                        } else {
+                            Text("Test Voice Key")
+                        }
+                    }
+
+                    if (!uiState.elevenLabsTestMessage.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = uiState.elevenLabsTestMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
                             )
                         }
                     }

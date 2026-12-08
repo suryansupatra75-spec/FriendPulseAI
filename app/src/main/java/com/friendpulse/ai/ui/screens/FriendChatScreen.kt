@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Forum
@@ -81,13 +82,18 @@ fun FriendChatScreen(
 ) {
     var messageInput by remember { mutableStateOf("") }
     var showThreadPicker by remember { mutableStateOf(false) }
+    var pendingMicAction by remember { mutableStateOf("voice") }
     val context = LocalContext.current
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            viewModel.startContinuousVoice()
+            if (pendingMicAction == "call") {
+                viewModel.startLiveCall()
+            } else {
+                viewModel.startContinuousVoice()
+            }
         }
     }
 
@@ -180,8 +186,21 @@ fun FriendChatScreen(
                             if (hasMic) {
                                 viewModel.startContinuousVoice()
                             } else {
+                                pendingMicAction = "voice"
                                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
+                        }
+                    },
+                    onStartCall = {
+                        val hasMic = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasMic) {
+                            viewModel.startLiveCall()
+                        } else {
+                            pendingMicAction = "call"
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
                     onToggleAutoSpeak = {
@@ -515,6 +534,7 @@ private fun VoiceCompanionBar(
     voiceStatusNote: String?,
     autoSpeakEnabled: Boolean,
     onStartOrStopVoice: () -> Unit,
+    onStartCall: () -> Unit,
     onToggleAutoSpeak: () -> Unit
 ) {
     Surface(
@@ -533,40 +553,65 @@ private fun VoiceCompanionBar(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+            LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = onStartOrStopVoice,
-                    colors = if (isContinuousVoiceActive) {
-                        ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
+                item {
+                    Button(
+                        onClick = onStartCall,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Call,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
                         )
-                    } else {
-                        ButtonDefaults.buttonColors()
-                    },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isContinuousVoiceActive) Icons.Filled.Stop else Icons.Filled.Mic,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isContinuousVoiceActive) "Stop Voice" else "Start Voice",
-                        maxLines = 1
-                    )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Call AI Friend",
+                            maxLines = 1
+                        )
+                    }
                 }
 
-                FilterChip(
-                    selected = autoSpeakEnabled,
-                    onClick = onToggleAutoSpeak,
-                    label = { Text("🔊 Auto-Speak", maxLines = 1) }
-                )
+                item {
+                    Button(
+                        onClick = onStartOrStopVoice,
+                        colors = if (isContinuousVoiceActive) {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            )
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isContinuousVoiceActive) Icons.Filled.Stop else Icons.Filled.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isContinuousVoiceActive) "Stop Voice" else "Start Voice",
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                item {
+                    FilterChip(
+                        selected = autoSpeakEnabled,
+                        onClick = onToggleAutoSpeak,
+                        label = { Text("🔊 Auto-Speak", maxLines = 1) }
+                    )
+                }
             }
 
             if (isContinuousVoiceActive) {

@@ -157,6 +157,20 @@ Talk hands-free with your AI friend companion—both inside **Friend AI** and fr
 
 ---
 
+## 8. Live AI Voice Call & ElevenLabs Girl Voice
+
+Have a natural phone-call-style conversation with your AI friend while it runs messaging tasks for you in the background:
+
+- **Phone-Call Mode (`Call AI Friend`)**:
+  - Tap **Call AI Friend** in **Friend AI** (granting Microphone permission if prompted) to open the full-screen live call screen with a live `MM:SS` call timer and animated voice status—no text input box or Send button required.
+  - Use **Mute/Unmute**, switch your active AI agent mid-call, or tap **End Call** anytime (or say `"stop"` / `"chup"` / `"bas karo"`).
+  - **Parallel Task Execution**: While talking naturally on the call, ask your AI friend to reply to someone (*"reply to Maya that I'm on my way"*), check headlines (*"tech news"*), or summarize activity (*"report"*); a live status strip displays background tasks completing in real time.
+- **ElevenLabs Girl Voice (Optional)**:
+  - Open **Settings → Girl Voice & ElevenLabs API**, toggle ElevenLabs **ON**, paste your ElevenLabs API key, and pick a natural female voice preset (**Rachel**, **Bella**, **Elli**, or **Aria**) or enter a custom Voice ID.
+  - Tap **Test Voice Key** to verify your key without spending TTS characters. If ElevenLabs is disabled, offline, or out of quota, FriendPulse AI falls back automatically to your device's built-in voice.
+
+---
+
 ## Privacy & Architecture Notes
 
 - **Local-First Storage**: Conversation threads, messages, pending drafts, agent definitions, and settings live locally on your device (`friendpulse.db` and `SharedPreferences`).

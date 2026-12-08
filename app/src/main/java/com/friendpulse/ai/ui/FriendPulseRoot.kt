@@ -42,6 +42,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.friendpulse.ai.ui.screens.AgentsScreen
+import com.friendpulse.ai.ui.screens.AiCallScreen
 import com.friendpulse.ai.ui.screens.ConversationsScreen
 import com.friendpulse.ai.ui.screens.FriendChatScreen
 import com.friendpulse.ai.ui.screens.HomeScreen
@@ -78,6 +79,14 @@ fun FriendPulseRoot(
             )
             viewModel.consumeSnackbar()
         }
+    }
+
+    if (uiState.isInLiveCall) {
+        BackHandler {
+            viewModel.endLiveCall()
+        }
+        AiCallScreen(uiState = uiState, viewModel = viewModel)
+        return
     }
 
     BackHandler(enabled = uiState.activeTab == AppTab.CHATS && uiState.selectedThreadId != null) {

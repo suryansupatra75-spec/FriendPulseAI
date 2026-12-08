@@ -35,10 +35,12 @@ import com.friendpulse.ai.model.ReplySuggestions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Coordinates incoming message persistence, agent/style routing, AI reply generation,
@@ -53,6 +55,17 @@ class AutoReplyOrchestrator(
 
     private val _islandStatus = MutableStateFlow("Ready")
     val islandStatus: StateFlow<String> = _islandStatus.asStateFlow()
+
+    data class CallTaskStatus(
+        val id: Long,
+        val title: String,
+        val status: String,
+        val timestamp: Long = System.currentTimeMillis()
+    )
+
+    private val callTaskCounter = AtomicLong(0L)
+    private val _callTasks = MutableStateFlow<List<CallTaskStatus>>(emptyList())
+    val callTasks: StateFlow<List<CallTaskStatus>> = _callTasks.asStateFlow()
 
     private data class PreparedReply(
         val thread: ConversationThread,
@@ -459,7 +472,8 @@ class AutoReplyOrchestrator(
         agentId: String,
         userText: String,
         referencedThreadId: String?,
-        context: Context? = null
+        context: Context? = null,
+        spokenCallMode: Boolean = false
     ): FriendChatEntry {
         val cleanText = userText.trim()
         val settings = settingsStore.currentSettings()
@@ -488,33 +502,49 @@ class AutoReplyOrchestrator(
             FloatingCommandIntent.DIRECT_REPLY -> {
                 val parsed = DirectReplyParser.parseDirectReply(cleanText)
                 if (parsed != null) {
-                    executeDirectReplyCommand(
+                    val taskId = recordCallTask("Reply to ${parsed.contactQuery}", "RUNNING")
+                    val resultMsg = executeDirectReplyCommand(
                         context = context,
                         settings = settings,
                         contactQuery = parsed.contactQuery,
                         appHint = parsed.appHint,
                         messageText = parsed.messageText
                     )
+                    val finalStatus = when {
+                        resultMsg.startsWith("Sent live") -> "DONE"
+                        resultMsg.startsWith("Saved reply") -> "SAVED"
+                        else -> "INFO"
+                    }
+                    updateCallTaskStatus(taskId, finalStatus)
+                    resultMsg
                 } else {
                     generateNormalFriendReply(
                         settings = settings,
                         agent = agent,
                         userText = cleanText,
                         priorHistory = priorFriendHistory,
-                        referencedThreadId = cleanRefId
+                        referencedThreadId = cleanRefId,
+                        spokenCallMode = spokenCallMode
                     )
                 }
             }
 
             FloatingCommandIntent.NEWS_REQUEST -> {
                 val topic = DirectReplyParser.extractNewsTopic(cleanText)
+                val taskTitle = if (topic != null) "News: $topic" else "Fetch Latest News"
+                val taskId = recordCallTask(taskTitle, "RUNNING")
                 _islandStatus.value = "Checked news"
-                fetchNewsFriendSummary(topic)
+                val summary = fetchNewsFriendSummary(topic)
+                updateCallTaskStatus(taskId, "DONE")
+                summary
             }
 
             FloatingCommandIntent.REPORT_REQUEST -> {
+                val taskId = recordCallTask("AI Reply Report", "RUNNING")
                 _islandStatus.value = "Built reply report"
-                buildReplyReportSummary()
+                val report = buildReplyReportSummary()
+                updateCallTaskStatus(taskId, "DONE")
+                report
             }
 
             FloatingCommandIntent.NORMAL_CHAT -> {
@@ -523,7 +553,8 @@ class AutoReplyOrchestrator(
                     agent = agent,
                     userText = cleanText,
                     priorHistory = priorFriendHistory,
-                    referencedThreadId = cleanRefId
+                    referencedThreadId = cleanRefId,
+                    spokenCallMode = spokenCallMode
                 )
             }
         }
@@ -600,12 +631,35 @@ class AutoReplyOrchestrator(
         return sentLive
     }
 
+    private fun recordCallTask(title: String, status: String): Long {
+        val id = callTaskCounter.incrementAndGet()
+        val task = CallTaskStatus(
+            id = id,
+            title = title,
+            status = status,
+            timestamp = System.currentTimeMillis()
+        )
+        _callTasks.update { current ->
+            (listOf(task) + current).take(6)
+        }
+        return id
+    }
+
+    private fun updateCallTaskStatus(taskId: Long, status: String) {
+        _callTasks.update { current ->
+            current.map { item ->
+                if (item.id == taskId) item.copy(status = status) else item
+            }
+        }
+    }
+
     private suspend fun generateNormalFriendReply(
         settings: AppSettings,
         agent: AiAgent,
         userText: String,
         priorHistory: List<FriendChatEntry>,
-        referencedThreadId: String?
+        referencedThreadId: String?,
+        spokenCallMode: Boolean = false
     ): String {
         val referencedThread = referencedThreadId?.let { repository.getThread(it) }
         val referencedHistory = referencedThread
@@ -618,7 +672,8 @@ class AutoReplyOrchestrator(
             userMessage = userText,
             friendHistory = priorHistory,
             referencedThread = referencedThread,
-            referencedHistory = referencedHistory
+            referencedHistory = referencedHistory,
+            spokenCallMode = spokenCallMode
         )
         return replyText
     }

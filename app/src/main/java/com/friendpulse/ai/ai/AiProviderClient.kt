@@ -110,7 +110,8 @@ class AiProviderClient {
         userMessage: String,
         friendHistory: List<FriendChatEntry>,
         referencedThread: ConversationThread?,
-        referencedHistory: List<ChatMessage>
+        referencedHistory: List<ChatMessage>,
+        spokenCallMode: Boolean = false
     ): Pair<String, String> {
         val offlineReply = OfflineFriendBrain.generateFriendChatReply(
             userMessage = userMessage,
@@ -136,7 +137,8 @@ class AiProviderClient {
             agent = agent,
             referencedThread = referencedThread,
             referencedHistory = referencedHistory,
-            userMessage = userMessage
+            userMessage = userMessage,
+            spokenCallMode = spokenCallMode
         )
         val messages = PromptBuilder.buildFriendChatMessagesList(
             friendHistory = friendHistory,

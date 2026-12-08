@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.friendpulse.ai.FriendPulseApp
+import com.friendpulse.ai.ai.ElevenLabsTtsClient
 import com.friendpulse.ai.model.AiAgent
 import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.AutomationStats
@@ -68,6 +69,12 @@ data class MainUiState(
     val isContinuousVoiceActive: Boolean = false,
     val voiceHeardText: String = "",
     val voiceStatusNote: String? = null,
+    val isInLiveCall: Boolean = false,
+    val isCallMuted: Boolean = false,
+    val callStartedAtMs: Long? = null,
+    val callTasks: List<AutoReplyOrchestrator.CallTaskStatus> = emptyList(),
+    val elevenLabsTestMessage: String? = null,
+    val isTestingElevenLabs: Boolean = false,
     val isBusy: Boolean = false,
     val isGeneratingSuggestions: Boolean = false,
     val isSendingFriendChat: Boolean = false,
@@ -111,6 +118,8 @@ private data class ControlState(
     val lastSimulationResult: AutoReplyOrchestrator.AutoReplyResult? = null,
     val connectionTestMessage: String? = null,
     val connectionTestSuccess: Boolean? = null,
+    val elevenLabsTestMessage: String? = null,
+    val isTestingElevenLabs: Boolean = false,
     val statusBanner: String? = null,
     val snackbarMessage: String? = null
 )
@@ -119,7 +128,9 @@ private data class VoiceUiSnapshot(
     val voiceState: VoiceState = VoiceState.IDLE,
     val isContinuousVoiceActive: Boolean = false,
     val voiceHeardText: String = "",
-    val voiceStatusNote: String? = null
+    val voiceStatusNote: String? = null,
+    val isCallMuted: Boolean = false,
+    val callStartedAtMs: Long? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -130,21 +141,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val aiClient = appContext.container.aiClient
     private val orchestrator = appContext.container.orchestrator
     private val voiceController = appContext.container.voiceController
+    private val elevenLabsClient = ElevenLabsTtsClient()
 
     private val controlState = MutableStateFlow(ControlState())
     private val dbSnapshot = MutableStateFlow(DbSnapshot())
 
     private val voiceUiFlow = combine(
-        voiceController.voiceState,
-        voiceController.continuousMode,
-        voiceController.lastHeardText,
-        voiceController.statusNote
-    ) { vState, continuous, heard, note ->
-        VoiceUiSnapshot(
-            voiceState = vState,
-            isContinuousVoiceActive = continuous,
-            voiceHeardText = heard,
-            voiceStatusNote = note
+        combine(
+            voiceController.voiceState,
+            voiceController.continuousMode,
+            voiceController.lastHeardText,
+            voiceController.statusNote
+        ) { vState, continuous, heard, note ->
+            VoiceUiSnapshot(
+                voiceState = vState,
+                isContinuousVoiceActive = continuous,
+                voiceHeardText = heard,
+                voiceStatusNote = note
+            )
+        },
+        combine(
+            voiceController.isMuted,
+            voiceController.callStartedAtMs
+        ) { muted, startedAt -> muted to startedAt }
+    ) { base, (muted, startedAt) ->
+        base.copy(
+            isCallMuted = muted,
+            callStartedAtMs = startedAt
         )
     }
 
@@ -152,8 +175,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsStore.observeSettings(),
         dbSnapshot,
         controlState,
-        voiceUiFlow
-    ) { settings, snapshot, controls, voiceUi ->
+        voiceUiFlow,
+        orchestrator.callTasks
+    ) { settings, snapshot, controls, voiceUi, callTasks ->
         val effectiveAgentId = if (snapshot.agents.isNotEmpty() &&
             snapshot.agents.none { it.id == controls.selectedFriendAgentId }
         ) {
@@ -187,6 +211,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isContinuousVoiceActive = voiceUi.isContinuousVoiceActive,
             voiceHeardText = voiceUi.voiceHeardText,
             voiceStatusNote = voiceUi.voiceStatusNote,
+            isInLiveCall = voiceUi.callStartedAtMs != null,
+            isCallMuted = voiceUi.isCallMuted,
+            callStartedAtMs = voiceUi.callStartedAtMs,
+            callTasks = callTasks,
+            elevenLabsTestMessage = controls.elevenLabsTestMessage,
+            isTestingElevenLabs = controls.isTestingElevenLabs,
             isBusy = controls.isBusy,
             isGeneratingSuggestions = controls.isGeneratingSuggestions,
             isSendingFriendChat = controls.isSendingFriendChat,
@@ -668,6 +698,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateVoiceLanguageTag(tag: String) {
         settingsStore.updateSettings { it.copy(voiceLanguageTag = tag) }
+    }
+
+    fun startLiveCall() {
+        if (!voiceController.hasRecordAudioPermission()) {
+            controlState.update {
+                it.copy(snackbarMessage = "Grant Microphone permission to call your AI friend.")
+            }
+            return
+        }
+        voiceController.startCallSession { transcript ->
+            val current = uiState.value
+            val agentId = current.selectedFriendAgentId
+            val referencedId = current.referencedThreadId
+            try {
+                val aiEntry = orchestrator.sendFriendChatMessage(
+                    sessionKey = friendSessionKey(agentId),
+                    agentId = agentId,
+                    userText = transcript,
+                    referencedThreadId = referencedId,
+                    context = appContext,
+                    spokenCallMode = true
+                )
+                aiEntry.text
+            } catch (e: Exception) {
+                "Sorry, I hit a quick snag: ${e.message ?: "please say that again"}"
+            }
+        }
+    }
+
+    fun endLiveCall() {
+        voiceController.endCallSession()
+    }
+
+    fun toggleCallMute() {
+        voiceController.toggleMute()
+    }
+
+    fun updateElevenLabsSettings(
+        enabled: Boolean,
+        apiKey: String,
+        voiceId: String,
+        modelId: String
+    ) {
+        settingsStore.updateSettings {
+            it.copy(
+                elevenLabsEnabled = enabled,
+                elevenLabsApiKey = apiKey,
+                elevenLabsVoiceId = voiceId.ifBlank { "21m00Tcm4TlvDq8ikWAM" },
+                elevenLabsModelId = modelId.ifBlank { "eleven_multilingual_v2" }
+            )
+        }
+    }
+
+    fun testElevenLabsVoice() {
+        val s = settingsStore.currentSettings()
+        if (s.elevenLabsApiKey.isBlank()) {
+            controlState.update {
+                it.copy(elevenLabsTestMessage = "Enter your ElevenLabs API key first.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            controlState.update {
+                it.copy(isTestingElevenLabs = true, elevenLabsTestMessage = null)
+            }
+            val result = withContext(Dispatchers.IO) {
+                elevenLabsClient.testVoiceKey(s.elevenLabsApiKey, s.elevenLabsVoiceId)
+            }
+            result.fold(
+                onSuccess = { msg ->
+                    controlState.update {
+                        it.copy(
+                            isTestingElevenLabs = false,
+                            elevenLabsTestMessage = msg,
+                            snackbarMessage = "ElevenLabs voice verified!"
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    val errMsg = error.message ?: "Voice key test failed"
+                    controlState.update {
+                        it.copy(
+                            isTestingElevenLabs = false,
+                            elevenLabsTestMessage = errMsg,
+                            snackbarMessage = "ElevenLabs test failed: $errMsg"
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun clearFriendChat() {

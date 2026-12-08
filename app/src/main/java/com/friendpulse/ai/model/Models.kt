@@ -272,12 +272,32 @@ data class AppSettings(
     val floatingOverlayEnabled: Boolean = false,
     val floatingIslandMode: Boolean = true,
     val voiceAutoSpeakTextReplies: Boolean = true,
-    val voiceLanguageTag: String = "en-IN"
+    val voiceLanguageTag: String = "en-IN",
+    val elevenLabsEnabled: Boolean = false,
+    val elevenLabsApiKey: String = "",
+    val elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM",
+    val elevenLabsModelId: String = "eleven_multilingual_v2"
 ) {
     fun effectiveBaseUrl(): String = customBaseUrl.trim().ifEmpty { providerType.defaultBaseUrl }
 
     fun effectiveModelName(): String = modelName.trim().ifEmpty { providerType.defaultModel }
 }
+
+/**
+ * Curated ElevenLabs female voice preset for live voice calls and read-aloud replies.
+ */
+data class ElevenLabsVoicePreset(
+    val name: String,
+    val voiceId: String,
+    val description: String
+)
+
+val ELEVEN_LABS_FEMALE_PRESETS: List<ElevenLabsVoicePreset> = listOf(
+    ElevenLabsVoicePreset("Rachel", "21m00Tcm4TlvDq8ikWAM", "Warm, calm female"),
+    ElevenLabsVoicePreset("Bella", "EXAVITQu4vr4xnSDxMaL", "Soft, friendly female"),
+    ElevenLabsVoicePreset("Elli", "MF3mGyEYCl7XYWbV9V6O", "Young, cheerful female"),
+    ElevenLabsVoicePreset("Aria", "9BWtsMINqrJLrRacOk9x", "Expressive female")
+)
 
 /**
  * Outgoing reply entry summarized in FriendPulse AI reply reports.

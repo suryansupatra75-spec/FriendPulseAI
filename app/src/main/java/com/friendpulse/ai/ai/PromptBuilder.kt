@@ -280,7 +280,8 @@ object PromptBuilder {
         agent: AiAgent,
         referencedThread: ConversationThread?,
         referencedHistory: List<ChatMessage>,
-        userMessage: String = ""
+        userMessage: String = "",
+        spokenCallMode: Boolean = false
     ): String {
         val displayName = settings.userDisplayName.trim().ifEmpty { "Friend" }
         val userNotes = settings.userPersonaNotes.trim()
@@ -302,7 +303,11 @@ object PromptBuilder {
                 appendLine("Personal context about $displayName: $userNotes")
             }
             appendLine(buildLanguageInstruction(settings.replyLanguageMode, detectedLang))
-            appendLine("Be empathetic, honest, encouraging, and conversational. Read the context carefully, answer the actual question directly without echoing the user's message, and help $displayName talk things through or craft great replies.")
+            if (spokenCallMode) {
+                appendLine("You are currently on a LIVE VOICE PHONE CALL with $displayName. Speak like a warm, natural friend on the phone in 1 to 3 short conversational sentences. Never use markdown, bullet points, asterisks, or emojis.")
+            } else {
+                appendLine("Be empathetic, honest, encouraging, and conversational. Read the context carefully, answer the actual question directly without echoing the user's message, and help $displayName talk things through or craft great replies.")
+            }
 
             if (referencedThread != null) {
                 appendLine()
