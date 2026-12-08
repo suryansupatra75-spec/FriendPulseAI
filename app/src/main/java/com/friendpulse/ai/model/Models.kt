@@ -268,12 +268,28 @@ data class AppSettings(
     val quietHoursEnabled: Boolean = false,
     val quietStartHour: Int = 23,
     val quietEndHour: Int = 7,
-    val replyLanguageMode: ReplyLanguageMode = ReplyLanguageMode.AUTO_DETECT
+    val replyLanguageMode: ReplyLanguageMode = ReplyLanguageMode.AUTO_DETECT,
+    val floatingOverlayEnabled: Boolean = false,
+    val floatingIslandMode: Boolean = true
 ) {
     fun effectiveBaseUrl(): String = customBaseUrl.trim().ifEmpty { providerType.defaultBaseUrl }
 
     fun effectiveModelName(): String = modelName.trim().ifEmpty { providerType.defaultModel }
 }
+
+/**
+ * Outgoing reply entry summarized in FriendPulse AI reply reports.
+ */
+data class ReplyReportItem(
+    val threadId: String,
+    val contactName: String,
+    val appName: String,
+    val agentName: String,
+    val replyText: String,
+    val incomingPreview: String,
+    val deliveryStatus: String,
+    val timestamp: Long
+)
 
 /**
  * Aggregate counts displayed on the home dashboard.

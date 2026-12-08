@@ -157,6 +157,14 @@ class SettingsStore(context: Context) {
                         defaults.replyLanguageMode.name
                     ),
                     defaults.replyLanguageMode
+                ),
+                floatingOverlayEnabled = settingsPrefs.getBoolean(
+                    KEY_FLOATING_OVERLAY_ENABLED,
+                    defaults.floatingOverlayEnabled
+                ),
+                floatingIslandMode = settingsPrefs.getBoolean(
+                    KEY_FLOATING_ISLAND_MODE,
+                    defaults.floatingIslandMode
                 )
             )
         )
@@ -180,6 +188,8 @@ class SettingsStore(context: Context) {
             .putInt(KEY_QUIET_START_HOUR, settings.quietStartHour)
             .putInt(KEY_QUIET_END_HOUR, settings.quietEndHour)
             .putString(KEY_REPLY_LANGUAGE_MODE, settings.replyLanguageMode.name)
+            .putBoolean(KEY_FLOATING_OVERLAY_ENABLED, settings.floatingOverlayEnabled)
+            .putBoolean(KEY_FLOATING_ISLAND_MODE, settings.floatingIslandMode)
             .apply()
     }
 
@@ -211,5 +221,7 @@ class SettingsStore(context: Context) {
         private const val KEY_QUIET_START_HOUR = "quiet_start_hour"
         private const val KEY_QUIET_END_HOUR = "quiet_end_hour"
         private const val KEY_REPLY_LANGUAGE_MODE = "reply_language_mode"
+        private const val KEY_FLOATING_OVERLAY_ENABLED = "floating_overlay_enabled"
+        private const val KEY_FLOATING_ISLAND_MODE = "floating_island_mode"
     }
 }

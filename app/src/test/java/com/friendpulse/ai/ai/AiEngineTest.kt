@@ -563,4 +563,106 @@ class AiEngineTest {
         assertEquals("assistant" to "Hey Surya!", messages[1])
         assertEquals("user" to "Thoughts on Noah?", messages[2])
     }
+
+    @Test
+    fun directReplyParser_parsesEnglishHinglishAndFloatingIntents() {
+        val p1 = DirectReplyParser.parseDirectReply("reply to Maya that I am on my way")
+        assertNotNull(p1)
+        assertEquals("Maya", p1?.contactQuery)
+        assertNull(p1?.appHint)
+        assertEquals("I am on my way", p1?.messageText)
+
+        val p2 = DirectReplyParser.parseDirectReply("tell Rahul on instagram haan bhai 5 min")
+        assertNotNull(p2)
+        assertEquals("Rahul", p2?.contactQuery)
+        assertEquals("instagram", p2?.appHint)
+        assertEquals("haan bhai 5 min", p2?.messageText)
+
+        val p3 = DirectReplyParser.parseDirectReply("send to Sara: good morning!")
+        assertNotNull(p3)
+        assertEquals("Sara", p3?.contactQuery)
+        assertNull(p3?.appHint)
+        assertEquals("good morning!", p3?.messageText)
+
+        val p4 = DirectReplyParser.parseDirectReply("message Alex on whatsapp that let's meet at 6")
+        assertNotNull(p4)
+        assertEquals("Alex", p4?.contactQuery)
+        assertEquals("whatsapp", p4?.appHint)
+        assertEquals("let's meet at 6", p4?.messageText)
+
+        val p5 = DirectReplyParser.parseDirectReply("Maya ko bolo ki abhi busy hu")
+        assertNotNull(p5)
+        assertEquals("Maya", p5?.contactQuery)
+        assertNull(p5?.appHint)
+        assertEquals("abhi busy hu", p5?.messageText)
+
+        val p6 = DirectReplyParser.parseDirectReply("Rahul ko likh do ok")
+        assertNotNull(p6)
+        assertEquals("Rahul", p6?.contactQuery)
+        assertNull(p6?.appHint)
+        assertEquals("ok", p6?.messageText)
+
+        assertNull(DirectReplyParser.parseDirectReply("Reply to "))
+        assertNull(DirectReplyParser.parseDirectReply("tell me that I am doing well"))
+
+        assertEquals(
+            FloatingCommandIntent.DIRECT_REPLY,
+            DirectReplyParser.detectIntent("reply to Maya: send me the news")
+        )
+        assertEquals(
+            FloatingCommandIntent.NEWS_REQUEST,
+            DirectReplyParser.detectIntent("latest tech news please")
+        )
+        assertEquals(
+            FloatingCommandIntent.REPORT_REQUEST,
+            DirectReplyParser.detectIntent("show AI reply report")
+        )
+        assertEquals(
+            FloatingCommandIntent.NORMAL_CHAT,
+            DirectReplyParser.detectIntent("Hey Buddy, how are you today?")
+        )
+
+        assertEquals("tech", DirectReplyParser.extractNewsTopic("tech news"))
+        assertEquals("sports", DirectReplyParser.extractNewsTopic("sports news"))
+        assertNull(DirectReplyParser.extractNewsTopic("news"))
+        assertNull(DirectReplyParser.extractNewsTopic("📰 Latest News"))
+    }
+
+    @Test
+    fun freeNewsFetcher_parsesRssXmlAndHandlesEmptyOrMalformedInput() {
+        val sampleRss = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0">
+              <channel>
+                <title>Top Stories - Google News</title>
+                <item>
+                  <title>Android 16 brings smarter notifications - The Verge</title>
+                  <pubDate>Tue, 08 Dec 2026 10:15:00 GMT</pubDate>
+                  <source>The Verge</source>
+                </item>
+                <item>
+                  <title>Open-source AI models run faster on mobile</title>
+                  <pubDate>Tue, 08 Dec 2026 09:00:00 GMT</pubDate>
+                  <source>TechCrunch</source>
+                </item>
+                <item>
+                  <title>Third headline ignored when maxItems is 2</title>
+                  <pubDate>Tue, 08 Dec 2026 08:00:00 GMT</pubDate>
+                  <source>BBC</source>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val parsed = FreeNewsFetcher.parseRssXml(sampleRss, maxItems = 2)
+        assertEquals(2, parsed.size)
+        assertEquals("Android 16 brings smarter notifications", parsed[0].title)
+        assertEquals("The Verge", parsed[0].source)
+        assertEquals("Tue, 08 Dec 2026 10:15:00 GMT", parsed[0].publishedAt)
+        assertEquals("Open-source AI models run faster on mobile", parsed[1].title)
+        assertEquals("TechCrunch", parsed[1].source)
+
+        assertTrue(FreeNewsFetcher.parseRssXml("").isEmpty())
+        assertTrue(FreeNewsFetcher.parseRssXml("<not-valid-xml").isEmpty())
+    }
 }

@@ -16,11 +16,15 @@ import androidx.core.content.ContextCompat
 import com.friendpulse.ai.MainActivity
 import com.friendpulse.ai.ai.AgentRouter
 import com.friendpulse.ai.ai.AiProviderClient
+import com.friendpulse.ai.ai.DirectReplyParser
+import com.friendpulse.ai.ai.FloatingCommandIntent
+import com.friendpulse.ai.ai.FreeNewsFetcher
 import com.friendpulse.ai.data.ConnectedAppsCatalog
 import com.friendpulse.ai.data.ConversationRepository
 import com.friendpulse.ai.data.DatabaseHelper
 import com.friendpulse.ai.data.SettingsStore
 import com.friendpulse.ai.model.AiAgent
+import com.friendpulse.ai.model.AiProviderType
 import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConversationThread
@@ -28,17 +32,27 @@ import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.PendingDraft
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 /**
  * Coordinates incoming message persistence, agent/style routing, AI reply generation,
- * live RemoteInput auto-sending, pending draft approvals, and friend-mode chats.
+ * live RemoteInput auto-sending, pending draft approvals, friend-mode chats, news,
+ * reply reports, and direct reply commands.
  */
 class AutoReplyOrchestrator(
     val repository: ConversationRepository,
     val settingsStore: SettingsStore,
     val aiClient: AiProviderClient
 ) {
+
+    private val _islandStatus = MutableStateFlow("Ready")
+    val islandStatus: StateFlow<String> = _islandStatus.asStateFlow()
 
     private data class PreparedReply(
         val thread: ConversationThread,
@@ -172,6 +186,7 @@ class AutoReplyOrchestrator(
                     deliveryStatus = STATUS_AUTO_SENT,
                     timestamp = replyTimestamp
                 )
+                _islandStatus.value = "Replied to $cleanContact"
                 return AutoReplyResult(
                     threadId = threadId,
                     storedMessage = storedMessage,
@@ -188,6 +203,7 @@ class AutoReplyOrchestrator(
             agent = agent,
             suggestions = suggestions
         )
+        _islandStatus.value = "Draft for $cleanContact"
         postDraftHelperNotification(
             context = context,
             threadId = threadId,
@@ -263,6 +279,7 @@ class AutoReplyOrchestrator(
                 deliveryStatus = STATUS_AUTO_SENT,
                 timestamp = replyTime
             )
+            _islandStatus.value = "Replied to $cleanContact"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -278,6 +295,7 @@ class AutoReplyOrchestrator(
             agent = agent,
             suggestions = suggestions
         )
+        _islandStatus.value = "Draft for $cleanContact"
         return AutoReplyResult(
             threadId = threadId,
             storedMessage = storedMessage,
@@ -341,6 +359,7 @@ class AutoReplyOrchestrator(
         if (sentLive) {
             RemoteInputCache.recordSentReply(thread.packageName, text)
         }
+        _islandStatus.value = "Replied to ${draft.contactName}"
         // Manual approval must never freeze the thread behind an auto-send cooldown.
         settingsStore.clearCooldown(draft.threadId)
         cancelDraftHelperNotification(context, draft.threadId)
@@ -351,11 +370,96 @@ class AutoReplyOrchestrator(
         repository.updateDraftStatus(draftId, STATUS_DISMISSED)
     }
 
+    suspend fun buildReplyReportSummary(hoursBack: Int = 24): String {
+        val safeHours = hoursBack.coerceAtLeast(1)
+        val sinceMs = System.currentTimeMillis() - safeHours * 3_600_000L
+        val items = repository.getRecentReplyReportItems(sinceMs, limit = 20)
+        val pendingCount = repository.getPendingDrafts().size
+
+        if (items.isEmpty()) {
+            return "Reply Report (last ${safeHours}h): No replies sent yet. " +
+                "$pendingCount draft(s) currently waiting for your approval."
+        }
+
+        val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+        val lines = items.take(12).map { item ->
+            val modeLabel = when (item.deliveryStatus) {
+                STATUS_AUTO_SENT -> "Auto-sent"
+                STATUS_SENT -> "Sent"
+                else -> "Saved locally"
+            }
+            val timeStr = timeFormat.format(Date(item.timestamp))
+            val who = item.agentName.trim().ifEmpty { "You" }
+            val snippet = item.replyText.trim().replace('\n', ' ').take(100)
+            "- ${item.contactName} (${item.appName}) [$modeLabel by $who at $timeStr]: \"$snippet\""
+        }
+
+        return buildString {
+            appendLine("Reply Report (last ${safeHours}h): ${items.size} reply(ies), $pendingCount pending draft(s)")
+            append(lines.joinToString("\n"))
+            if (items.size > 12) {
+                appendLine()
+                append("...and ${items.size - 12} more in Chats.")
+            }
+        }.trim()
+    }
+
+    suspend fun fetchNewsFriendSummary(topic: String? = null): String {
+        val cleanTopic = topic?.trim()?.takeIf { it.isNotEmpty() }
+        val result = FreeNewsFetcher.fetchTopHeadlines(topic = cleanTopic, maxItems = 5)
+
+        return result.fold(
+            onSuccess = { headlines ->
+                if (headlines.isEmpty()) {
+                    return@fold "I checked the live news feed${cleanTopic?.let { " for \"$it\"" }.orEmpty()}, " +
+                        "but no headlines came back right now. Try again in a moment!"
+                }
+                val heading = if (cleanTopic != null) {
+                    "Top $cleanTopic headlines:"
+                } else {
+                    "Top headlines right now:"
+                }
+                val formattedList = headlines.mapIndexed { index, headline ->
+                    val sourceTag = headline.source.trim().takeIf { it.isNotEmpty() }
+                        ?.let { " ($it)" }
+                        .orEmpty()
+                    "${index + 1}. ${headline.title.trim()}$sourceTag"
+                }.joinToString("\n")
+
+                val settings = settingsStore.currentSettings()
+                val hasCloudProvider = settings.providerType != AiProviderType.OFFLINE_FRIEND &&
+                    (!settings.providerType.requiresKey || settings.apiKey.isNotBlank())
+
+                if (hasCloudProvider) {
+                    val agent = repository.getAllAgents().firstOrNull { it.id == settings.defaultAgentId }
+                        ?: DatabaseHelper.builtInAgents().first()
+                    val (commentary, providerBadge) = aiClient.generateFriendChatReply(
+                        settings = settings,
+                        agent = agent,
+                        userMessage = "Give a short, warm 2-sentence friend takeaway on these headlines (do not repeat the full list):\n$formattedList",
+                        friendHistory = emptyList(),
+                        referencedThread = null,
+                        referencedHistory = emptyList()
+                    )
+                    if (!providerBadge.startsWith("Offline Fallback") && commentary.isNotBlank()) {
+                        return@fold "$commentary\n\n$heading\n$formattedList"
+                    }
+                }
+                "$heading\n$formattedList"
+            },
+            onFailure = { err ->
+                "I couldn't fetch live headlines right now (${err.message ?: "network issue"}). " +
+                    "Make sure internet is connected and try again!"
+            }
+        )
+    }
+
     suspend fun sendFriendChatMessage(
         sessionKey: String,
         agentId: String,
         userText: String,
-        referencedThreadId: String?
+        referencedThreadId: String?,
+        context: Context? = null
     ): FriendChatEntry {
         val cleanText = userText.trim()
         val settings = settingsStore.currentSettings()
@@ -380,19 +484,49 @@ class AutoReplyOrchestrator(
             )
         )
 
-        val referencedThread = cleanRefId?.let { repository.getThread(it) }
-        val referencedHistory = referencedThread
-            ?.let { repository.getMessagesForThread(it.id, limit = 30) }
-            .orEmpty()
+        val replyText = when (DirectReplyParser.detectIntent(cleanText)) {
+            FloatingCommandIntent.DIRECT_REPLY -> {
+                val parsed = DirectReplyParser.parseDirectReply(cleanText)
+                if (parsed != null) {
+                    executeDirectReplyCommand(
+                        context = context,
+                        settings = settings,
+                        contactQuery = parsed.contactQuery,
+                        appHint = parsed.appHint,
+                        messageText = parsed.messageText
+                    )
+                } else {
+                    generateNormalFriendReply(
+                        settings = settings,
+                        agent = agent,
+                        userText = cleanText,
+                        priorHistory = priorFriendHistory,
+                        referencedThreadId = cleanRefId
+                    )
+                }
+            }
 
-        val (replyText, _) = aiClient.generateFriendChatReply(
-            settings = settings,
-            agent = agent,
-            userMessage = cleanText,
-            friendHistory = priorFriendHistory,
-            referencedThread = referencedThread,
-            referencedHistory = referencedHistory
-        )
+            FloatingCommandIntent.NEWS_REQUEST -> {
+                val topic = DirectReplyParser.extractNewsTopic(cleanText)
+                _islandStatus.value = "Checked news"
+                fetchNewsFriendSummary(topic)
+            }
+
+            FloatingCommandIntent.REPORT_REQUEST -> {
+                _islandStatus.value = "Built reply report"
+                buildReplyReportSummary()
+            }
+
+            FloatingCommandIntent.NORMAL_CHAT -> {
+                generateNormalFriendReply(
+                    settings = settings,
+                    agent = agent,
+                    userText = cleanText,
+                    priorHistory = priorFriendHistory,
+                    referencedThreadId = cleanRefId
+                )
+            }
+        }
 
         val aiEntry = FriendChatEntry(
             sessionKey = sessionKey,
@@ -460,9 +594,135 @@ class AutoReplyOrchestrator(
         if (sentLive) {
             RemoteInputCache.recordSentReply(thread.packageName, cleanText)
         }
+        _islandStatus.value = "Replied to ${thread.contactName}"
         // Manual reply must never trigger an auto-reply cooldown against the friend's next message.
         settingsStore.clearCooldown(threadId)
         return sentLive
+    }
+
+    private suspend fun generateNormalFriendReply(
+        settings: AppSettings,
+        agent: AiAgent,
+        userText: String,
+        priorHistory: List<FriendChatEntry>,
+        referencedThreadId: String?
+    ): String {
+        val referencedThread = referencedThreadId?.let { repository.getThread(it) }
+        val referencedHistory = referencedThread
+            ?.let { repository.getMessagesForThread(it.id, limit = 30) }
+            .orEmpty()
+
+        val (replyText, _) = aiClient.generateFriendChatReply(
+            settings = settings,
+            agent = agent,
+            userMessage = userText,
+            friendHistory = priorHistory,
+            referencedThread = referencedThread,
+            referencedHistory = referencedHistory
+        )
+        return replyText
+    }
+
+    private fun executeDirectReplyCommand(
+        context: Context?,
+        settings: AppSettings,
+        contactQuery: String,
+        appHint: String?,
+        messageText: String
+    ): String {
+        val cleanMsg = messageText.trim()
+        if (cleanMsg.isEmpty()) {
+            return "Tell me what message you want me to send, e.g. \"Reply to ${contactQuery.trim()}: on my way\"."
+        }
+        val threads = repository.getAllThreads()
+        val thread = findBestMatchingThread(
+            threads = threads,
+            contactQuery = contactQuery,
+            appHint = appHint
+        ) ?: return "I couldn't find an existing chat matching \"$contactQuery\"" +
+            "${appHint?.takeIf { it.isNotBlank() }?.let { " on $it" }.orEmpty()}. " +
+            "Once they message you (or appear in Chats), I can reply directly!"
+
+        val sentLive = context != null && RemoteInputCache.sendReply(context, thread.id, cleanMsg)
+        val now = System.currentTimeMillis()
+        val deliveryStatus = if (sentLive) STATUS_SENT else STATUS_LOGGED_LOCAL
+
+        val outgoingMsg = ChatMessage(
+            threadId = thread.id,
+            senderName = settings.userDisplayName.trim().ifEmpty { "You" },
+            isIncoming = false,
+            isAiGenerated = false,
+            text = cleanMsg,
+            timestamp = now,
+            deliveryStatus = deliveryStatus
+        )
+        repository.insertMessageAndUpdateThread(
+            thread = thread.copy(
+                lastMessagePreview = cleanMsg.take(160),
+                lastTimestamp = now,
+                unreadCount = 0
+            ),
+            message = outgoingMsg
+        )
+
+        if (sentLive) {
+            RemoteInputCache.recordSentReply(thread.packageName, cleanMsg)
+            settingsStore.clearCooldown(thread.id)
+            _islandStatus.value = "Replied to ${thread.contactName}"
+            return "Sent live to ${thread.contactName} on ${thread.appName}: \"$cleanMsg\""
+        }
+
+        _islandStatus.value = "Saved reply for ${thread.contactName}"
+        return "Saved reply to ${thread.contactName} on ${thread.appName} locally: \"$cleanMsg\" " +
+            "(no live notification reply handle was active right now)."
+    }
+
+    private fun findBestMatchingThread(
+        threads: List<ConversationThread>,
+        contactQuery: String,
+        appHint: String?
+    ): ConversationThread? {
+        val query = contactQuery.trim().lowercase(Locale.ROOT)
+        if (query.isEmpty()) return null
+        val normalizedHint = expandAppHint(appHint)
+
+        val candidates = threads.mapNotNull { thread ->
+            val contactLower = thread.contactName.trim().lowercase(Locale.ROOT)
+            val contactScore = when {
+                contactLower == query -> 100
+                contactLower.startsWith(query) -> 70
+                contactLower.contains(query) -> 45
+                query.contains(contactLower) && contactLower.length >= 2 -> 25
+                else -> return@mapNotNull null
+            }
+
+            if (normalizedHint != null) {
+                val appLower = thread.appName.trim().lowercase(Locale.ROOT)
+                val pkgLower = thread.packageName.trim().lowercase(Locale.ROOT)
+                val appMatches = appLower.contains(normalizedHint) || pkgLower.contains(normalizedHint)
+                if (!appMatches) return@mapNotNull null
+            }
+
+            val liveBonus = if (RemoteInputCache.hasLiveReplyAction(thread.id)) 20 else 0
+            Triple(thread, contactScore + liveBonus, thread.lastTimestamp)
+        }
+
+        return candidates.maxWithOrNull(
+            compareBy<Triple<ConversationThread, Int, Long>> { it.second }
+                .thenBy { it.third }
+        )?.first
+    }
+
+    private fun expandAppHint(appHint: String?): String? {
+        val cleaned = appHint?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+        return when (cleaned) {
+            "wa", "wapp" -> "whatsapp"
+            "ig", "insta" -> "instagram"
+            "tg" -> "telegram"
+            "fb", "fbm" -> "messenger"
+            "sms" -> "messages"
+            else -> cleaned
+        }
     }
 
     private suspend fun prepareReplySuggestions(

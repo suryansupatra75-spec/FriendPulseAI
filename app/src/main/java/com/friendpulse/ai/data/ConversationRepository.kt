@@ -61,6 +61,7 @@ import com.friendpulse.ai.model.ConnectedApp
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.PendingDraft
+import com.friendpulse.ai.model.ReplyReportItem
 import com.friendpulse.ai.model.ReplyStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -518,6 +519,59 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
             )
         )
     }
+
+    fun getRecentReplyReportItems(sinceMs: Long, limit: Int = 20): List<ReplyReportItem> =
+        synchronized(dbLock) {
+            val safeLimit = limit.coerceAtLeast(1)
+            val db = dbHelper.readableDatabase
+            val sql = """
+                SELECT
+                    m.$COL_THREAD_ID AS thread_id,
+                    t.$COL_CONTACT_NAME AS contact_name,
+                    t.$COL_APP_NAME AS app_name,
+                    COALESCE(NULLIF(m.$COL_AGENT_NAME, ''), NULLIF(m.$COL_SENDER_NAME, ''), 'You') AS agent_name,
+                    m.$COL_TEXT AS reply_text,
+                    COALESCE(
+                        (
+                            SELECT prev.$COL_TEXT
+                            FROM $TABLE_MESSAGES prev
+                            WHERE prev.$COL_THREAD_ID = m.$COL_THREAD_ID
+                              AND prev.$COL_IS_INCOMING = 1
+                              AND prev.$COL_TIMESTAMP <= m.$COL_TIMESTAMP
+                            ORDER BY prev.$COL_TIMESTAMP DESC, prev.$COL_ID DESC
+                            LIMIT 1
+                        ),
+                        ''
+                    ) AS incoming_preview,
+                    m.$COL_DELIVERY_STATUS AS delivery_status,
+                    m.$COL_TIMESTAMP AS timestamp
+                FROM $TABLE_MESSAGES m
+                INNER JOIN $TABLE_THREADS t ON m.$COL_THREAD_ID = t.$COL_ID
+                WHERE m.$COL_IS_INCOMING = 0
+                  AND m.$COL_DELIVERY_STATUS IN ('AUTO_SENT', 'SENT', 'LOGGED_LOCAL')
+                  AND m.$COL_TIMESTAMP >= ?
+                ORDER BY m.$COL_TIMESTAMP DESC, m.$COL_ID DESC
+                LIMIT $safeLimit
+            """.trimIndent()
+            val items = mutableListOf<ReplyReportItem>()
+            db.rawQuery(sql, arrayOf(sinceMs.toString())).use { cursor ->
+                while (cursor.moveToNext()) {
+                    items.add(
+                        ReplyReportItem(
+                            threadId = cursor.reqString("thread_id"),
+                            contactName = cursor.reqString("contact_name"),
+                            appName = cursor.reqString("app_name"),
+                            agentName = cursor.reqString("agent_name", "You"),
+                            replyText = cursor.reqString("reply_text"),
+                            incomingPreview = cursor.reqString("incoming_preview"),
+                            deliveryStatus = cursor.reqString("delivery_status"),
+                            timestamp = cursor.reqLong("timestamp")
+                        )
+                    )
+                }
+            }
+            items
+        }
 
     /**
      * Populates realistic sample conversations and one pending draft when the database has no threads yet.

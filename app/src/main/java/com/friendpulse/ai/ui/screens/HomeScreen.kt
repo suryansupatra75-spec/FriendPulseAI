@@ -127,6 +127,18 @@ fun HomeScreen(
             )
         }
 
+        // 2c. Floating AI & Dynamic Island Card
+        item {
+            FloatingAiOverlayCard(
+                hasOverlayPermission = uiState.hasOverlayPermission,
+                floatingOverlayEnabled = uiState.settings.floatingOverlayEnabled,
+                floatingIslandMode = uiState.settings.floatingIslandMode,
+                onOpenOverlaySettings = viewModel::openOverlaySettings,
+                onToggleFloatingOverlay = viewModel::toggleFloatingOverlay,
+                onSelectIslandMode = viewModel::setFloatingIslandMode
+            )
+        }
+
         // 3. Pending Reply Approvals
         item {
             Row(
@@ -689,6 +701,144 @@ private fun BatteryOptimizationCard(
             } else {
                 TextButton(onClick = onOpenBatterySettings) {
                     Text("Battery Settings")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun FloatingAiOverlayCard(
+    hasOverlayPermission: Boolean,
+    floatingOverlayEnabled: Boolean,
+    floatingIslandMode: Boolean,
+    onOpenOverlaySettings: () -> Unit,
+    onToggleFloatingOverlay: (Boolean) -> Unit,
+    onSelectIslandMode: (Boolean) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (floatingOverlayEnabled && hasOverlayPermission) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (floatingOverlayEnabled && hasOverlayPermission) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Floating AI & Dynamic Island",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (hasOverlayPermission) {
+                                "Overlay Permission: Granted"
+                            } else {
+                                "Overlay Permission: Needed to float over chat apps"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasOverlayPermission) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            }
+                        )
+                    }
+                }
+                Switch(
+                    checked = floatingOverlayEnabled,
+                    onCheckedChange = onToggleFloatingOverlay
+                )
+            }
+
+            Text(
+                text = "Tap the floating pill or orb inside any app to get live news, check AI reply reports, or tell your AI friend who to reply to.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = floatingIslandMode,
+                    onClick = { onSelectIslandMode(true) },
+                    label = { Text("Dynamic Island Pill") },
+                    leadingIcon = if (floatingIslandMode) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(FilterChipDefaults.IconSize)
+                            )
+                        }
+                    } else null
+                )
+                FilterChip(
+                    selected = !floatingIslandMode,
+                    onClick = { onSelectIslandMode(false) },
+                    label = { Text("Small Floating Orb") },
+                    leadingIcon = if (!floatingIslandMode) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(FilterChipDefaults.IconSize)
+                            )
+                        }
+                    } else null
+                )
+            }
+
+            if (!hasOverlayPermission) {
+                Button(
+                    onClick = onOpenOverlaySettings,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Grant Overlay Permission")
+                }
+            } else {
+                TextButton(onClick = onOpenOverlaySettings) {
+                    Text("Overlay Permission Settings")
                 }
             }
         }

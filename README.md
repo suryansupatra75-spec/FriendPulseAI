@@ -124,6 +124,23 @@ Before turning on the Master Auto-Reply switch for live chats:
 
 ---
 
+## 6. Floating Dynamic Island, Free News, Reply Reports & Direct Reply Commands
+
+FriendPulse AI includes an always-ready floating assistant so you can interact with your AI friend while using other apps:
+
+- **Floating AI & Dynamic Island**:
+  - On the **Home** screen, tap **Grant Overlay Permission** (Display over other apps) and toggle **Floating AI Popup** ON.
+  - Switch anytime between the sleek top-center **Dynamic Island Pill** (shows your active agent emoji + live auto-reply status) and the compact **Small Floating Orb**.
+  - Drag the pill/orb anywhere on screen, tap it to expand a compact floating chat popup over WhatsApp/Instagram/etc., tap the agent header to switch agents, or collapse/close it anytime.
+- **Free Live News (`📰 Latest News`)**:
+  - Ask your AI friend *"news"*, *"tech news"*, or tap the **Latest News** quick chip in Friend Chat or the floating popup to fetch top headlines via free RSS feeds ($0 cost, no API key needed).
+- **AI Reply Reports (`📊 AI Reply Report`)**:
+  - Ask *"report"* or *"what did you reply today?"* (or tap **AI Reply Report**) to view a clean summary of who FriendPulse AI replied to, on which app, which agent responded, and any pending drafts.
+- **Direct Reply Commands (`💬 Reply to Someone`)**:
+  - Tell your AI friend directly—in Friend Chat or the floating popup—to send a message, e.g. *"reply to Maya that I am on my way"*, *"tell Rahul on instagram haan bhai 5 min"*, or *"Maya ko bolo ki abhi busy hu"*. FriendPulse AI matches the thread and sends through the live notification reply handle (or saves it locally if no active notification reply handle is cached).
+
+---
+
 ## Privacy & Architecture Notes
 
 - **Local-First Storage**: Conversation threads, messages, pending drafts, agent definitions, and settings live locally on your device (`friendpulse.db` and `SharedPreferences`).

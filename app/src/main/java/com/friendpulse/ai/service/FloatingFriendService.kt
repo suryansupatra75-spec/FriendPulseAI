@@ -1,0 +1,949 @@
+package com.friendpulse.ai.service
+
+import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import com.friendpulse.ai.FriendPulseApp
+import com.friendpulse.ai.MainActivity
+import com.friendpulse.ai.data.DatabaseHelper
+import com.friendpulse.ai.model.AiAgent
+import com.friendpulse.ai.model.FriendChatEntry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+/**
+ * Foreground overlay service providing either a top-center Dynamic Island status pill or a
+ * compact floating AI friend orb that expands into an interactive mini assistant window.
+ */
+class FloatingFriendService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var windowManager: WindowManager
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var layoutParams: WindowManager.LayoutParams
+
+    private lateinit var collapsedPillView: LinearLayout
+    private lateinit var pillDotView: View
+    private lateinit var pillEmojiView: TextView
+    private lateinit var pillStatusView: TextView
+
+    private lateinit var collapsedOrbView: FrameLayout
+    private lateinit var orbEmojiView: TextView
+
+    private lateinit var expandedCardView: LinearLayout
+    private lateinit var headerRow: LinearLayout
+    private lateinit var agentSwitcherButton: TextView
+    private lateinit var transcriptScroll: ScrollView
+    private lateinit var transcriptContainer: LinearLayout
+    private lateinit var thinkingRow: TextView
+    private lateinit var inputField: EditText
+    private lateinit var sendButton: TextView
+
+    private var overlayAttached = false
+    private var isExpanded = false
+    private var isIslandMode = true
+    private var hasUserDragged = false
+    private var currentStatusText = "Ready"
+    private var activeAgentId = "agent_buddy"
+    private var agentInitialized = false
+    private var cachedAgents: List<AiAgent> = emptyList()
+    private var isSending = false
+    private var observersStarted = false
+    private var transcriptJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        buildOverlayViews()
+        initLayoutParams()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            closeOverlayService()
+            return START_NOT_STICKY
+        }
+
+        startForegroundCompat()
+
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w(TAG, "Overlay permission missing; stopping FloatingFriendService")
+            removeOverlaySafely()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val app = applicationContext as? FriendPulseApp
+        if (app == null) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val settings = app.container.settingsStore.currentSettings()
+        isIslandMode = settings.floatingIslandMode
+        if (!agentInitialized) {
+            activeAgentId = settings.defaultAgentId.ifBlank { "agent_buddy" }
+            agentInitialized = true
+        }
+
+        if (!isExpanded && !hasUserDragged) {
+            positionForCollapsedMode()
+        }
+        attachOverlayIfNeeded()
+        startStateObservers(app)
+        applyModeAppearance()
+
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        transcriptJob?.cancel()
+        serviceScope.cancel()
+        removeOverlaySafely()
+        super.onDestroy()
+    }
+
+    private fun startForegroundCompat() {
+        ensureChannel()
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this,
+            NOTIF_ID,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, FloatingFriendService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            NOTIF_ID + 1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("FriendPulse AI Floating Assistant")
+            .setContentText("Tap Dynamic Island or floating orb to chat, check news, or reply")
+            .setContentIntent(contentPendingIntent)
+            .addAction(0, "Stop", stopPendingIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIF_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+    }
+
+    private fun ensureChannel() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Floating AI Assistant",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Keeps the FriendPulse Dynamic Island & floating assistant visible"
+                setShowBadge(false)
+            }
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun initLayoutParams() {
+        layoutParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        }
+        positionForCollapsedMode()
+    }
+
+    private fun positionForCollapsedMode() {
+        val screenWidth = resources.displayMetrics.widthPixels
+        if (isIslandMode) {
+            layoutParams.x = ((screenWidth - dp(ISLAND_WIDTH_DP)) / 2).coerceAtLeast(dp(8))
+            layoutParams.y = dp(6)
+        } else {
+            layoutParams.x = (screenWidth - dp(ORB_SIZE_DP + 16)).coerceAtLeast(dp(8))
+            layoutParams.y = dp(180)
+        }
+    }
+
+    private fun attachOverlayIfNeeded() {
+        if (overlayAttached) return
+        try {
+            windowManager.addView(rootFrame, layoutParams)
+            overlayAttached = true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Unable to add overlay view", t)
+        }
+    }
+
+    private fun removeOverlaySafely() {
+        if (!overlayAttached) return
+        try {
+            hideKeyboard()
+            windowManager.removeViewImmediate(rootFrame)
+        } catch (_: Throwable) {
+            // Safe if already removed
+        } finally {
+            overlayAttached = false
+        }
+    }
+
+    private fun startStateObservers(app: FriendPulseApp) {
+        if (observersStarted) return
+        observersStarted = true
+
+        val container = app.container
+        serviceScope.launch {
+            container.orchestrator.islandStatus.collectLatest { status ->
+                currentStatusText = status.ifBlank { "Ready" }
+                updateAgentAndStatusViews()
+            }
+        }
+        serviceScope.launch {
+            container.settingsStore.observeSettings().collectLatest { settings ->
+                if (isIslandMode != settings.floatingIslandMode) {
+                    isIslandMode = settings.floatingIslandMode
+                    if (!hasUserDragged && !isExpanded) {
+                        positionForCollapsedMode()
+                    }
+                    applyModeAppearance()
+                }
+            }
+        }
+        serviceScope.launch {
+            container.repository.observeDataVersion().collectLatest {
+                refreshAgentsAndTranscript(app)
+            }
+        }
+    }
+
+    private fun refreshAgentsAndTranscript(app: FriendPulseApp) {
+        transcriptJob?.cancel()
+        transcriptJob = serviceScope.launch {
+            val (agents, entries) = withContext(Dispatchers.IO) {
+                val allAgents = app.container.repository.getAllAgents()
+                val enabled = allAgents.filter { it.enabled }.ifEmpty {
+                    DatabaseHelper.builtInAgents()
+                }
+                val resolvedId = if (enabled.any { it.id == activeAgentId }) {
+                    activeAgentId
+                } else {
+                    val defaultId = app.container.settingsStore.currentSettings().defaultAgentId
+                    enabled.firstOrNull { it.id == defaultId }?.id ?: enabled.first().id
+                }
+                activeAgentId = resolvedId
+                val chatHistory = app.container.repository.getFriendChatEntries(
+                    sessionKey = friendSessionKey(resolvedId),
+                    limit = 20
+                )
+                enabled to chatHistory
+            }
+            cachedAgents = agents
+            updateAgentAndStatusViews()
+            renderTranscript(entries)
+        }
+    }
+
+    private fun activeAgent(): AiAgent {
+        val list = cachedAgents.ifEmpty { DatabaseHelper.builtInAgents() }
+        return list.firstOrNull { it.id == activeAgentId } ?: list.first()
+    }
+
+    private fun cycleActiveAgent() {
+        val list = cachedAgents.ifEmpty { DatabaseHelper.builtInAgents() }
+        if (list.isEmpty()) return
+        val currentIdx = list.indexOfFirst { it.id == activeAgentId }
+        val nextIdx = if (currentIdx < 0) 0 else (currentIdx + 1) % list.size
+        activeAgentId = list[nextIdx].id
+        val app = applicationContext as? FriendPulseApp ?: return
+        refreshAgentsAndTranscript(app)
+    }
+
+    private fun updateAgentAndStatusViews() {
+        val agent = activeAgent()
+        pillEmojiView.text = agent.emoji
+        pillStatusView.text = currentStatusText
+        orbEmojiView.text = agent.emoji
+        agentSwitcherButton.text = "${agent.emoji} ${agent.name} ▾"
+    }
+
+    private fun applyModeAppearance() {
+        if (!isExpanded) {
+            expandedCardView.visibility = View.GONE
+            if (isIslandMode) {
+                collapsedPillView.visibility = View.VISIBLE
+                collapsedOrbView.visibility = View.GONE
+            } else {
+                collapsedPillView.visibility = View.GONE
+                collapsedOrbView.visibility = View.VISIBLE
+            }
+            layoutParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        } else {
+            collapsedPillView.visibility = View.GONE
+            collapsedOrbView.visibility = View.GONE
+            expandedCardView.visibility = View.VISIBLE
+            layoutParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        }
+        clampParamsToScreen()
+        if (overlayAttached) {
+            try {
+                windowManager.updateViewLayout(rootFrame, layoutParams)
+            } catch (_: Throwable) {
+                // Safe no-op if detaching
+            }
+        }
+    }
+
+    private fun expandPanel() {
+        if (isExpanded) return
+        isExpanded = true
+        val screenWidth = resources.displayMetrics.widthPixels
+        if (layoutParams.x + dp(EXPANDED_WIDTH_DP) > screenWidth - dp(8)) {
+            layoutParams.x = ((screenWidth - dp(EXPANDED_WIDTH_DP)) / 2).coerceAtLeast(dp(8))
+        }
+        applyModeAppearance()
+        (applicationContext as? FriendPulseApp)?.let { refreshAgentsAndTranscript(it) }
+    }
+
+    private fun collapsePanel() {
+        if (!isExpanded) return
+        hideKeyboard()
+        isExpanded = false
+        if (!hasUserDragged) {
+            positionForCollapsedMode()
+        }
+        applyModeAppearance()
+    }
+
+    private fun closeOverlayService() {
+        val app = applicationContext as? FriendPulseApp
+        app?.container?.settingsStore?.updateSettings {
+            it.copy(floatingOverlayEnabled = false)
+        }
+        removeOverlaySafely()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun clampParamsToScreen() {
+        val metrics = resources.displayMetrics
+        val approxWidth = when {
+            isExpanded -> dp(EXPANDED_WIDTH_DP)
+            isIslandMode -> dp(ISLAND_WIDTH_DP)
+            else -> dp(ORB_SIZE_DP)
+        }
+        val approxHeight = if (isExpanded) dp(340) else dp(52)
+        val maxX = (metrics.widthPixels - approxWidth).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - approxHeight).coerceAtLeast(0)
+        layoutParams.x = layoutParams.x.coerceIn(0, maxX)
+        layoutParams.y = layoutParams.y.coerceIn(0, maxY)
+    }
+
+    private fun sendFloatingMessage(rawText: String) {
+        val cleanText = rawText.trim()
+        if (cleanText.isEmpty() || isSending) return
+        val app = applicationContext as? FriendPulseApp ?: return
+
+        isSending = true
+        thinkingRow.visibility = View.VISIBLE
+        sendButton.isEnabled = false
+        sendButton.alpha = 0.55f
+
+        serviceScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    app.container.orchestrator.sendFriendChatMessage(
+                        sessionKey = friendSessionKey(activeAgentId),
+                        agentId = activeAgentId,
+                        userText = cleanText,
+                        referencedThreadId = null,
+                        context = applicationContext
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Floating chat send failed", t)
+            } finally {
+                isSending = false
+                thinkingRow.visibility = View.GONE
+                sendButton.isEnabled = true
+                sendButton.alpha = 1f
+                refreshAgentsAndTranscript(app)
+            }
+        }
+    }
+
+    private fun renderTranscript(entries: List<FriendChatEntry>) {
+        transcriptContainer.removeAllViews()
+        if (entries.isEmpty()) {
+            val emptyHint = TextView(this).apply {
+                text = "Tap News or Report above, or type:\n\"Reply to Maya: on my way\""
+                setTextColor(Color.parseColor("#94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            }
+            transcriptContainer.addView(emptyHint)
+            return
+        }
+
+        for (entry in entries) {
+            val rowWrapper = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = if (entry.isUser) Gravity.END else Gravity.START
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(6)
+                }
+            }
+
+            val bubble = TextView(this).apply {
+                text = entry.text
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(if (entry.isUser) Color.WHITE else Color.parseColor("#F1F5F9"))
+                background = roundedDrawable(
+                    fillColor = if (entry.isUser) Color.parseColor("#4F46E5") else Color.parseColor("#1E293B"),
+                    cornerDp = 12f
+                )
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                maxWidth = dp(248)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            rowWrapper.addView(bubble)
+            transcriptContainer.addView(rowWrapper)
+        }
+
+        transcriptScroll.post {
+            transcriptScroll.fullScroll(View.FOCUS_DOWN)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildOverlayViews() {
+        rootFrame = FrameLayout(this)
+
+        // 1. Collapsed Dynamic Island Pill
+        collapsedPillView = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumWidth = dp(ISLAND_WIDTH_DP)
+            minimumHeight = dp(ISLAND_HEIGHT_DP)
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#0F172A"),
+                strokeColor = Color.parseColor("#334155"),
+                strokeDp = 1f,
+                cornerDp = 20f
+            )
+            elevation = dp(8).toFloat()
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = FrameLayout.LayoutParams(
+                dp(ISLAND_WIDTH_DP),
+                dp(ISLAND_HEIGHT_DP)
+            )
+        }
+
+        pillDotView = View(this).apply {
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#10B981"),
+                cornerDp = 4f
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                marginEnd = dp(7)
+            }
+        }
+
+        pillEmojiView = TextView(this).apply {
+            text = "😊"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        pillStatusView = TextView(this).apply {
+            text = currentStatusText
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        }
+
+        collapsedPillView.addView(pillDotView)
+        collapsedPillView.addView(pillEmojiView)
+        collapsedPillView.addView(pillStatusView)
+        attachDragAndTapListener(collapsedPillView) { expandPanel() }
+
+        // 2. Collapsed Small Floating Orb
+        collapsedOrbView = FrameLayout(this).apply {
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#4F46E5"),
+                strokeColor = Color.parseColor("#A5B4FC"),
+                strokeDp = 1.5f,
+                cornerDp = (ORB_SIZE_DP / 2f)
+            )
+            elevation = dp(8).toFloat()
+            layoutParams = FrameLayout.LayoutParams(dp(ORB_SIZE_DP), dp(ORB_SIZE_DP))
+        }
+
+        orbEmojiView = TextView(this).apply {
+            text = "😊"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        collapsedOrbView.addView(orbEmojiView)
+        attachDragAndTapListener(collapsedOrbView) { expandPanel() }
+
+        // 3. Expanded Compact Floating Friend Popup
+        expandedCardView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#0F172A"),
+                strokeColor = Color.parseColor("#334155"),
+                strokeDp = 1.2f,
+                cornerDp = 20f
+            )
+            elevation = dp(12).toFloat()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = FrameLayout.LayoutParams(
+                dp(EXPANDED_WIDTH_DP),
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        // Header row (agent switcher + collapse + close)
+        headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+
+        agentSwitcherButton = TextView(this).apply {
+            text = "😊 Buddy ▾"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#1E293B"),
+                cornerDp = 12f
+            )
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { cycleActiveAgent() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val headerSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+
+        val collapseButton = TextView(this).apply {
+            text = "—"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#1E293B"),
+                cornerDp = 10f
+            )
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            setOnClickListener { collapsePanel() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        val closeButton = TextView(this).apply {
+            text = "×"
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#3B1822"),
+                cornerDp = 10f
+            )
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            setOnClickListener { closeOverlayService() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        headerRow.addView(agentSwitcherButton)
+        headerRow.addView(headerSpacer)
+        headerRow.addView(collapseButton)
+        headerRow.addView(closeButton)
+        attachDragAndTapListener(headerRow, onTap = null)
+
+        // Quick Action Chips Row
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+
+        quickRow.addView(createQuickChip("📰 News") {
+            sendFloatingMessage("Latest news")
+        })
+        quickRow.addView(createQuickChip("📊 Report") {
+            sendFloatingMessage("Give me my AI reply report")
+        })
+        quickRow.addView(createQuickChip("💬 How to Reply", isLast = true) {
+            inputField.setText("Reply to ")
+            inputField.setSelection(inputField.text.length)
+            focusInputAndShowKeyboard()
+        })
+
+        // Transcript ScrollView
+        transcriptContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        transcriptScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#0B1120"),
+                cornerDp = 12f
+            )
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(180)
+            ).apply {
+                bottomMargin = dp(6)
+            }
+            addView(transcriptContainer)
+        }
+
+        thinkingRow = TextView(this).apply {
+            text = "Thinking..."
+            setTextColor(Color.parseColor("#93C5FD"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(4)
+            }
+        }
+
+        // Input bar
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        inputField = EditText(this).apply {
+            hint = "Ask or \"Reply to Name: msg\"..."
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            maxLines = 3
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            isFocusable = true
+            isFocusableInTouchMode = true
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#1E293B"),
+                strokeColor = Color.parseColor("#334155"),
+                strokeDp = 1f,
+                cornerDp = 12f
+            )
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setOnClickListener { focusInputAndShowKeyboard() }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    val txt = text.toString()
+                    setText("")
+                    sendFloatingMessage(txt)
+                    true
+                } else {
+                    false
+                }
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        sendButton = TextView(this).apply {
+            text = "Send"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#4F46E5"),
+                cornerDp = 12f
+            )
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                val txt = inputField.text.toString()
+                inputField.setText("")
+                sendFloatingMessage(txt)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        inputRow.addView(inputField)
+        inputRow.addView(sendButton)
+
+        expandedCardView.addView(headerRow)
+        expandedCardView.addView(quickRow)
+        expandedCardView.addView(transcriptScroll)
+        expandedCardView.addView(thinkingRow)
+        expandedCardView.addView(inputRow)
+
+        rootFrame.addView(collapsedPillView)
+        rootFrame.addView(collapsedOrbView)
+        rootFrame.addView(expandedCardView)
+    }
+
+    private fun createQuickChip(
+        label: String,
+        isLast: Boolean = false,
+        onClick: () -> Unit
+    ): TextView = TextView(this).apply {
+        text = label
+        setTextColor(Color.parseColor("#E2E8F0"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        setTypeface(typeface, Typeface.BOLD)
+        gravity = Gravity.CENTER
+        background = roundedDrawable(
+            fillColor = Color.parseColor("#1E293B"),
+            strokeColor = Color.parseColor("#334155"),
+            strokeDp = 1f,
+            cornerDp = 10f
+        )
+        setPadding(dp(8), dp(5), dp(8), dp(5))
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ).apply {
+            if (!isLast) marginEnd = dp(6)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDragAndTapListener(target: View, onTap: (() -> Unit)?) {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var moved = false
+
+        target.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = layoutParams.x
+                    initialY = layoutParams.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - initialTouchX).toInt()
+                    val dy = (event.rawY - initialTouchY).toInt()
+                    if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        moved = true
+                        hasUserDragged = true
+                    }
+                    if (moved && overlayAttached) {
+                        layoutParams.x = initialX + dx
+                        layoutParams.y = initialY + dy
+                        clampParamsToScreen()
+                        try {
+                            windowManager.updateViewLayout(rootFrame, layoutParams)
+                        } catch (_: Throwable) {
+                            // Ignore transient window update error
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        onTap?.invoke()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun focusInputAndShowKeyboard() {
+        inputField.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(inputField, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(inputField.windowToken, 0)
+    }
+
+    private fun roundedDrawable(
+        fillColor: Int,
+        strokeColor: Int? = null,
+        strokeDp: Float = 0f,
+        cornerDp: Float = 12f
+    ): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(fillColor)
+        cornerRadius = dpFloat(cornerDp)
+        if (strokeColor != null && strokeDp > 0f) {
+            setStroke(dpFloat(strokeDp).toInt().coerceAtLeast(1), strokeColor)
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+
+    private fun dpFloat(value: Float): Float =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value,
+            resources.displayMetrics
+        )
+
+    private fun friendSessionKey(agentId: String): String =
+        "friend_session_${agentId.ifBlank { "agent_buddy" }}"
+
+    companion object {
+        private const val TAG = "FloatingFriendService"
+        private const val CHANNEL_ID = "friendpulse_floating_assistant"
+        private const val NOTIF_ID = 4201
+
+        private const val ISLAND_WIDTH_DP = 210
+        private const val ISLAND_HEIGHT_DP = 38
+        private const val ORB_SIZE_DP = 52
+        private const val EXPANDED_WIDTH_DP = 310
+
+        const val ACTION_START = "com.friendpulse.ai.action.FLOATING_START"
+        const val ACTION_STOP = "com.friendpulse.ai.action.FLOATING_STOP"
+        const val ACTION_REFRESH_MODE = "com.friendpulse.ai.action.FLOATING_REFRESH"
+    }
+}

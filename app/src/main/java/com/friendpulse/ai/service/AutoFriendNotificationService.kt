@@ -16,6 +16,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.content.ContextCompat
 import com.friendpulse.ai.FriendPulseApp
 import com.friendpulse.ai.data.ConnectedAppsCatalog
 import kotlinx.coroutines.CoroutineScope
@@ -475,6 +476,51 @@ object NotificationAccessHelper {
             } catch (_: Throwable) {
                 openAppDetailsSettings(appContext)
             }
+        }
+    }
+
+    fun canDrawOverlays(context: Context): Boolean {
+        val appContext = context.applicationContext ?: context
+        return Settings.canDrawOverlays(appContext)
+    }
+
+    fun openOverlaySettings(context: Context) {
+        val appContext = context.applicationContext ?: context
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${appContext.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            appContext.startActivity(intent)
+        } catch (_: Throwable) {
+            openAppDetailsSettings(appContext)
+        }
+    }
+
+    fun startFloatingService(context: Context) {
+        val appContext = context.applicationContext ?: context
+        if (!canDrawOverlays(appContext)) return
+        val intent = Intent(appContext, FloatingFriendService::class.java).apply {
+            action = FloatingFriendService.ACTION_START
+        }
+        try {
+            ContextCompat.startForegroundService(appContext, intent)
+        } catch (t: Throwable) {
+            Log.w("NotificationAccessHelper", "Unable to start FloatingFriendService", t)
+        }
+    }
+
+    fun stopFloatingService(context: Context) {
+        val appContext = context.applicationContext ?: context
+        val intent = Intent(appContext, FloatingFriendService::class.java).apply {
+            action = FloatingFriendService.ACTION_STOP
+        }
+        try {
+            appContext.stopService(intent)
+        } catch (_: Throwable) {
+            // Safe no-op if service is not running
         }
     }
 }

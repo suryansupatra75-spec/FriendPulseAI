@@ -62,6 +62,7 @@ data class MainUiState(
     val hasNotificationAccess: Boolean = false,
     val hasPostNotificationsPermission: Boolean = true,
     val isIgnoringBatteryOptimizations: Boolean = true,
+    val hasOverlayPermission: Boolean = false,
     val isBusy: Boolean = false,
     val isGeneratingSuggestions: Boolean = false,
     val isSendingFriendChat: Boolean = false,
@@ -95,6 +96,7 @@ private data class ControlState(
     val hasNotificationAccess: Boolean = false,
     val hasPostNotificationsPermission: Boolean = true,
     val isIgnoringBatteryOptimizations: Boolean = true,
+    val hasOverlayPermission: Boolean = false,
     val isBusy: Boolean = false,
     val isGeneratingSuggestions: Boolean = false,
     val isSendingFriendChat: Boolean = false,
@@ -152,6 +154,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hasNotificationAccess = controls.hasNotificationAccess,
             hasPostNotificationsPermission = controls.hasPostNotificationsPermission,
             isIgnoringBatteryOptimizations = controls.isIgnoringBatteryOptimizations,
+            hasOverlayPermission = controls.hasOverlayPermission,
             isBusy = controls.isBusy,
             isGeneratingSuggestions = controls.isGeneratingSuggestions,
             isSendingFriendChat = controls.isSendingFriendChat,
@@ -229,6 +232,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshPermissions() {
         val notifAccess = NotificationAccessHelper.isNotificationServiceEnabled(appContext)
         val ignoringBattery = NotificationAccessHelper.isIgnoringBatteryOptimizations(appContext)
+        val overlayGranted = NotificationAccessHelper.canDrawOverlays(appContext)
         val postNotifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 appContext,
@@ -244,7 +248,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 hasNotificationAccess = notifAccess,
                 hasPostNotificationsPermission = postNotifGranted,
-                isIgnoringBatteryOptimizations = ignoringBattery
+                isIgnoringBatteryOptimizations = ignoringBattery,
+                hasOverlayPermission = overlayGranted
             )
         }
         dbSnapshot.update { it.copy(selectedThreadHasLiveReply = liveReply) }
@@ -260,6 +265,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openBatteryOptimizationSettings() {
         NotificationAccessHelper.openBatteryOptimizationSettings(appContext)
+    }
+
+    fun openOverlaySettings() {
+        NotificationAccessHelper.openOverlaySettings(appContext)
+    }
+
+    fun toggleFloatingOverlay(enabled: Boolean) {
+        if (enabled && !NotificationAccessHelper.canDrawOverlays(appContext)) {
+            controlState.update {
+                it.copy(
+                    hasOverlayPermission = false,
+                    snackbarMessage = "Grant 'Display over other apps' permission to show the floating popup."
+                )
+            }
+            NotificationAccessHelper.openOverlaySettings(appContext)
+            return
+        }
+
+        settingsStore.updateSettings { it.copy(floatingOverlayEnabled = enabled) }
+        if (enabled) {
+            NotificationAccessHelper.startFloatingService(appContext)
+            controlState.update {
+                it.copy(snackbarMessage = "Floating AI popup enabled! It stays ready over other apps.")
+            }
+        } else {
+            NotificationAccessHelper.stopFloatingService(appContext)
+            controlState.update {
+                it.copy(snackbarMessage = "Floating AI popup turned off.")
+            }
+        }
+    }
+
+    fun setFloatingIslandMode(islandMode: Boolean) {
+        val updated = settingsStore.updateSettings { it.copy(floatingIslandMode = islandMode) }
+        if (updated.floatingOverlayEnabled && NotificationAccessHelper.canDrawOverlays(appContext)) {
+            NotificationAccessHelper.startFloatingService(appContext)
+        }
     }
 
     fun toggleMasterAutoReply(enabled: Boolean) {
@@ -531,7 +573,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         sessionKey = friendSessionKey(agentId),
                         agentId = agentId,
                         userText = cleaned,
-                        referencedThreadId = referencedId
+                        referencedThreadId = referencedId,
+                        context = appContext
                     )
                 }
                 controlState.update { it.copy(isSendingFriendChat = false) }

@@ -247,6 +247,39 @@ fun FriendChatScreen(
                 }
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AssistChip(
+                            onClick = {
+                                if (!uiState.isSendingFriendChat) {
+                                    viewModel.sendFriendChat("Latest news")
+                                }
+                            },
+                            label = { Text("📰 Latest News") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = {
+                                if (!uiState.isSendingFriendChat) {
+                                    viewModel.sendFriendChat("AI reply report")
+                                }
+                            },
+                            label = { Text("📊 AI Reply Report") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = {
+                                val target = uiState.referencedThread?.contactName
+                                messageInput = if (!target.isNullOrBlank()) {
+                                    "Reply to $target: "
+                                } else {
+                                    "Reply to "
+                                }
+                            },
+                            label = { Text("💬 Reply to Someone") }
+                        )
+                    }
                     items(quickPrompts) { prompt ->
                         AssistChip(
                             onClick = {
