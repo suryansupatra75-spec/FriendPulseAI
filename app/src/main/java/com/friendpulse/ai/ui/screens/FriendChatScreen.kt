@@ -1,16 +1,22 @@
 package com.friendpulse.ai.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,9 +29,13 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,14 +58,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.friendpulse.ai.model.AiAgent
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.ui.MainUiState
 import com.friendpulse.ai.ui.MainViewModel
+import com.friendpulse.ai.voice.VoiceState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,6 +81,15 @@ fun FriendChatScreen(
 ) {
     var messageInput by remember { mutableStateOf("") }
     var showThreadPicker by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.startContinuousVoice()
+        }
+    }
 
     val activeAgent: AiAgent = remember(uiState.agents, uiState.selectedFriendAgentId) {
         uiState.agents.firstOrNull { it.id == uiState.selectedFriendAgentId }
@@ -140,6 +162,33 @@ fun FriendChatScreen(
                     }
                 }
 
+                // Voice Companion Bar
+                VoiceCompanionBar(
+                    voiceState = uiState.voiceState,
+                    isContinuousVoiceActive = uiState.isContinuousVoiceActive,
+                    voiceHeardText = uiState.voiceHeardText,
+                    voiceStatusNote = uiState.voiceStatusNote,
+                    autoSpeakEnabled = uiState.settings.voiceAutoSpeakTextReplies,
+                    onStartOrStopVoice = {
+                        if (uiState.isContinuousVoiceActive) {
+                            viewModel.stopContinuousVoice()
+                        } else {
+                            val hasMic = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasMic) {
+                                viewModel.startContinuousVoice()
+                            } else {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    },
+                    onToggleAutoSpeak = {
+                        viewModel.updateVoiceAutoSpeak(!uiState.settings.voiceAutoSpeakTextReplies)
+                    }
+                )
+
                 // Past Conversation Memory Banner
                 PastConversationMemoryBanner(
                     referencedThread = uiState.referencedThread,
@@ -191,7 +240,10 @@ fun FriendChatScreen(
                 }
             } else {
                 items(uiState.friendChatEntries, key = { it.id }) { entry ->
-                    FriendChatBubble(entry = entry)
+                    FriendChatBubble(
+                        entry = entry,
+                        onSpeak = { viewModel.speakText(entry.text) }
+                    )
                 }
             }
 
@@ -454,8 +506,109 @@ private fun PastConversationMemoryBanner(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FriendChatBubble(entry: FriendChatEntry) {
+private fun VoiceCompanionBar(
+    voiceState: VoiceState,
+    isContinuousVoiceActive: Boolean,
+    voiceHeardText: String,
+    voiceStatusNote: String?,
+    autoSpeakEnabled: Boolean,
+    onStartOrStopVoice: () -> Unit,
+    onToggleAutoSpeak: () -> Unit
+) {
+    Surface(
+        color = if (isContinuousVoiceActive) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onStartOrStopVoice,
+                    colors = if (isContinuousVoiceActive) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isContinuousVoiceActive) Icons.Filled.Stop else Icons.Filled.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isContinuousVoiceActive) "Stop Voice" else "Start Voice",
+                        maxLines = 1
+                    )
+                }
+
+                FilterChip(
+                    selected = autoSpeakEnabled,
+                    onClick = onToggleAutoSpeak,
+                    label = { Text("🔊 Auto-Speak", maxLines = 1) }
+                )
+            }
+
+            if (isContinuousVoiceActive) {
+                val stateLabel = when (voiceState) {
+                    VoiceState.LISTENING -> "🎙️ Listening... Say 'stop' anytime to end"
+                    VoiceState.THINKING -> "🤔 Thinking..."
+                    VoiceState.SPEAKING -> "🔊 Speaking..."
+                    VoiceState.IDLE -> "🎙️ Voice ready"
+                }
+                Text(
+                    text = stateLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                if (voiceHeardText.isNotBlank()) {
+                    Text(
+                        text = "Heard: \"$voiceHeardText\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else if (!voiceStatusNote.isNullOrBlank()) {
+                Text(
+                    text = voiceStatusNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FriendChatBubble(
+    entry: FriendChatEntry,
+    onSpeak: () -> Unit
+) {
     val alignment = if (entry.isUser) Alignment.End else Alignment.Start
     val containerColor = if (entry.isUser) {
         MaterialTheme.colorScheme.primaryContainer
@@ -486,12 +639,31 @@ private fun FriendChatBubble(entry: FriendChatEntry) {
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = if (entry.isUser) "You" else entry.agentName,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = textColor.copy(alpha = 0.8f)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (entry.isUser) "You" else entry.agentName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = textColor.copy(alpha = 0.8f)
+                    )
+                    if (!entry.isUser) {
+                        IconButton(
+                            onClick = onSpeak,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VolumeUp,
+                                contentDescription = "Speak reply aloud",
+                                tint = textColor.copy(alpha = 0.78f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = entry.text,
                     style = MaterialTheme.typography.bodyMedium,

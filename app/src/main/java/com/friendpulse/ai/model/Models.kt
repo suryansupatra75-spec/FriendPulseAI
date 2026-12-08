@@ -270,7 +270,9 @@ data class AppSettings(
     val quietEndHour: Int = 7,
     val replyLanguageMode: ReplyLanguageMode = ReplyLanguageMode.AUTO_DETECT,
     val floatingOverlayEnabled: Boolean = false,
-    val floatingIslandMode: Boolean = true
+    val floatingIslandMode: Boolean = true,
+    val voiceAutoSpeakTextReplies: Boolean = true,
+    val voiceLanguageTag: String = "en-IN"
 ) {
     fun effectiveBaseUrl(): String = customBaseUrl.trim().ifEmpty { providerType.defaultBaseUrl }
 

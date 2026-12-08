@@ -165,7 +165,15 @@ class SettingsStore(context: Context) {
                 floatingIslandMode = settingsPrefs.getBoolean(
                     KEY_FLOATING_ISLAND_MODE,
                     defaults.floatingIslandMode
-                )
+                ),
+                voiceAutoSpeakTextReplies = settingsPrefs.getBoolean(
+                    KEY_VOICE_AUTO_SPEAK,
+                    defaults.voiceAutoSpeakTextReplies
+                ),
+                voiceLanguageTag = settingsPrefs.getString(
+                    KEY_VOICE_LANGUAGE_TAG,
+                    defaults.voiceLanguageTag
+                )?.ifBlank { defaults.voiceLanguageTag } ?: defaults.voiceLanguageTag
             )
         )
     }
@@ -190,6 +198,8 @@ class SettingsStore(context: Context) {
             .putString(KEY_REPLY_LANGUAGE_MODE, settings.replyLanguageMode.name)
             .putBoolean(KEY_FLOATING_OVERLAY_ENABLED, settings.floatingOverlayEnabled)
             .putBoolean(KEY_FLOATING_ISLAND_MODE, settings.floatingIslandMode)
+            .putBoolean(KEY_VOICE_AUTO_SPEAK, settings.voiceAutoSpeakTextReplies)
+            .putString(KEY_VOICE_LANGUAGE_TAG, settings.voiceLanguageTag)
             .apply()
     }
 
@@ -197,7 +207,8 @@ class SettingsStore(context: Context) {
         defaultAgentId = settings.defaultAgentId.ifBlank { "agent_buddy" },
         cooldownSeconds = settings.cooldownSeconds.coerceAtLeast(0),
         quietStartHour = settings.quietStartHour.coerceIn(0, 23),
-        quietEndHour = settings.quietEndHour.coerceIn(0, 23)
+        quietEndHour = settings.quietEndHour.coerceIn(0, 23),
+        voiceLanguageTag = settings.voiceLanguageTag.ifBlank { "en-IN" }
     )
 
     companion object {
@@ -223,5 +234,7 @@ class SettingsStore(context: Context) {
         private const val KEY_REPLY_LANGUAGE_MODE = "reply_language_mode"
         private const val KEY_FLOATING_OVERLAY_ENABLED = "floating_overlay_enabled"
         private const val KEY_FLOATING_ISLAND_MODE = "floating_island_mode"
+        private const val KEY_VOICE_AUTO_SPEAK = "voice_auto_speak"
+        private const val KEY_VOICE_LANGUAGE_TAG = "voice_language_tag"
     }
 }

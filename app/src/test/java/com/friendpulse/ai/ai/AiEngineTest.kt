@@ -665,4 +665,47 @@ class AiEngineTest {
         assertTrue(FreeNewsFetcher.parseRssXml("").isEmpty())
         assertTrue(FreeNewsFetcher.parseRssXml("<not-valid-xml").isEmpty())
     }
+
+    @Test
+    fun voiceCommandHelper_handlesStopCommandsSanitizationAndTtsLocale() {
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("stop"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("Stop!"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("stop listening"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("stop talking"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("chup ho jao"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("bas karo"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("band karo"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("ruk jao"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("bye buddy"))
+        assertTrue(VoiceCommandHelper.isStopVoiceCommand("exit voice"))
+
+        assertFalse(VoiceCommandHelper.isStopVoiceCommand("I am at the bus stop"))
+        assertFalse(VoiceCommandHelper.isStopVoiceCommand("bus stop par hu"))
+        assertFalse(VoiceCommandHelper.isStopVoiceCommand("next stop is metro"))
+        assertFalse(VoiceCommandHelper.isStopVoiceCommand(""))
+
+        val rawSpeech = """
+            📰 **Morning Brief**
+            • *Weather*: Sunny today! 😊
+            • Check __details__ at https://example.com/news
+            #updates `ready`
+        """.trimIndent()
+        val sanitized = VoiceCommandHelper.sanitizeForSpeech(rawSpeech)
+        assertFalse(sanitized.contains("**"))
+        assertFalse(sanitized.contains("*"))
+        assertFalse(sanitized.contains("__"))
+        assertFalse(sanitized.contains("`"))
+        assertFalse(sanitized.contains("#"))
+        assertFalse(sanitized.contains("https://"))
+        assertFalse(sanitized.contains("📰"))
+        assertFalse(sanitized.contains("😊"))
+        assertTrue(sanitized.contains("Morning Brief."))
+        assertTrue(sanitized.contains("link"))
+        assertTrue(sanitized.contains("updates ready"))
+
+        assertEquals("hi-IN", VoiceCommandHelper.preferredTtsLanguageTag("नमस्ते दोस्त, कैसे हो?", "en-IN"))
+        assertEquals("en-IN", VoiceCommandHelper.preferredTtsLanguageTag("Haan bhai sab badhiya", "en-IN"))
+        assertEquals("en-US", VoiceCommandHelper.preferredTtsLanguageTag("Good morning!", "en-US"))
+        assertEquals("en-IN", VoiceCommandHelper.preferredTtsLanguageTag("Hello!", ""))
+    }
 }

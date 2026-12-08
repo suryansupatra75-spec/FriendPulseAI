@@ -141,6 +141,22 @@ FriendPulse AI includes an always-ready floating assistant so you can interact w
 
 ---
 
+## 7. Continuous Voice Friend Mode & Text-to-Voice Replies
+
+Talk hands-free with your AI friend companion—both inside **Friend AI** and from the **Floating Dynamic Island / Popup**:
+
+- **Continuous Hands-Free Voice Loop**:
+  - Grant Microphone permission (`RECORD_AUDIO`) when prompted and tap **Start Voice** in **Friend AI** (or the **🎙️** button in the floating popup).
+  - FriendPulse AI cycles seamlessly through **Listening…** → **Thinking…** → **Speaking…** and keeps listening again after each reply without requiring repeated taps.
+  - While active, the **Dynamic Island Pill** updates live with voice status (`🎙️ Listening...`, `🤔 Thinking...`, `🔊 Speaking...`).
+- **Voice Stop Commands**:
+  - Say **`"stop"`**, **`"chup"`**, **`"bas karo"`** (or *"stop listening"*, *"band karo"*, *"bye buddy"*) anytime to end hands-free voice mode immediately.
+- **Text-to-Voice Replies & Language Selection**:
+  - When **Speak Text Replies Aloud** is enabled (ON by default in **Settings → Voice & Speech**, with a quick **🔊 Auto-Speak Replies** toggle in **Friend AI**), typed Friend Chat messages are also read aloud automatically, and every AI chat bubble includes a **🔊** button to replay speech on demand.
+  - Choose **Voice Language** in **Settings** (`en-IN` for English/Hinglish India, `hi-IN` for Hindi, or `en-US` for US English); Devanagari Hindi replies automatically switch to `hi-IN`.
+
+---
+
 ## Privacy & Architecture Notes
 
 - **Local-First Storage**: Conversation threads, messages, pending drafts, agent definitions, and settings live locally on your device (`friendpulse.db` and `SharedPreferences`).

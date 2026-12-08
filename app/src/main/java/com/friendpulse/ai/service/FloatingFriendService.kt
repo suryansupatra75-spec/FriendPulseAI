@@ -31,12 +31,14 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.friendpulse.ai.FriendPulseApp
 import com.friendpulse.ai.MainActivity
 import com.friendpulse.ai.data.DatabaseHelper
 import com.friendpulse.ai.model.AiAgent
 import com.friendpulse.ai.model.FriendChatEntry
+import com.friendpulse.ai.voice.VoiceState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,6 +76,7 @@ class FloatingFriendService : Service() {
     private lateinit var transcriptContainer: LinearLayout
     private lateinit var thinkingRow: TextView
     private lateinit var inputField: EditText
+    private lateinit var voiceButton: TextView
     private lateinit var sendButton: TextView
 
     private var overlayAttached = false
@@ -81,6 +84,10 @@ class FloatingFriendService : Service() {
     private var isIslandMode = true
     private var hasUserDragged = false
     private var currentStatusText = "Ready"
+    private var currentVoiceState = VoiceState.IDLE
+    private var isContinuousVoiceActive = false
+    private var startedVoiceFromFloating = false
+    private var voiceStatusNote: String? = null
     private var activeAgentId = "agent_buddy"
     private var agentInitialized = false
     private var cachedAgents: List<AiAgent> = emptyList()
@@ -138,6 +145,12 @@ class FloatingFriendService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (startedVoiceFromFloating) {
+            startedVoiceFromFloating = false
+            (applicationContext as? FriendPulseApp)?.container?.voiceController?.stopVoice(
+                speakGoodbye = false
+            )
+        }
         transcriptJob?.cancel()
         serviceScope.cancel()
         removeOverlaySafely()
@@ -281,6 +294,29 @@ class FloatingFriendService : Service() {
                 refreshAgentsAndTranscript(app)
             }
         }
+        serviceScope.launch {
+            container.voiceController.voiceState.collectLatest { state ->
+                currentVoiceState = state
+                updateAgentAndStatusViews()
+                updateVoiceControls()
+            }
+        }
+        serviceScope.launch {
+            container.voiceController.continuousMode.collectLatest { active ->
+                isContinuousVoiceActive = active
+                if (!active) {
+                    startedVoiceFromFloating = false
+                }
+                updateAgentAndStatusViews()
+                updateVoiceControls()
+            }
+        }
+        serviceScope.launch {
+            container.voiceController.statusNote.collectLatest { note ->
+                voiceStatusNote = note
+                updateVoiceControls()
+            }
+        }
     }
 
     private fun refreshAgentsAndTranscript(app: FriendPulseApp) {
@@ -328,9 +364,88 @@ class FloatingFriendService : Service() {
     private fun updateAgentAndStatusViews() {
         val agent = activeAgent()
         pillEmojiView.text = agent.emoji
-        pillStatusView.text = currentStatusText
+        pillStatusView.text = when (currentVoiceState) {
+            VoiceState.LISTENING -> "🎙️ Listening..."
+            VoiceState.THINKING -> "🤔 Thinking..."
+            VoiceState.SPEAKING -> "🔊 Speaking..."
+            VoiceState.IDLE -> if (isContinuousVoiceActive) "🎙️ Voice Ready" else currentStatusText
+        }
+        val dotColor = when (currentVoiceState) {
+            VoiceState.LISTENING -> Color.parseColor("#EF4444")
+            VoiceState.THINKING -> Color.parseColor("#F59E0B")
+            VoiceState.SPEAKING -> Color.parseColor("#38BDF8")
+            VoiceState.IDLE -> Color.parseColor("#10B981")
+        }
+        pillDotView.background = roundedDrawable(fillColor = dotColor, cornerDp = 4f)
         orbEmojiView.text = agent.emoji
         agentSwitcherButton.text = "${agent.emoji} ${agent.name} ▾"
+    }
+
+    private fun updateVoiceControls() {
+        val voiceRunning = isContinuousVoiceActive || currentVoiceState != VoiceState.IDLE
+        if (voiceRunning) {
+            voiceButton.text = "⏹️"
+            voiceButton.background = roundedDrawable(
+                fillColor = Color.parseColor("#DC2626"),
+                cornerDp = 12f
+            )
+        } else {
+            voiceButton.text = "🎙️"
+            voiceButton.background = roundedDrawable(
+                fillColor = Color.parseColor("#1E293B"),
+                strokeColor = Color.parseColor("#334155"),
+                strokeDp = 1f,
+                cornerDp = 12f
+            )
+        }
+
+        if (isSending) {
+            thinkingRow.text = "Thinking..."
+            thinkingRow.visibility = View.VISIBLE
+            return
+        }
+
+        val bannerText = when (currentVoiceState) {
+            VoiceState.LISTENING -> "🎙️ Listening... (say 'stop' to end)"
+            VoiceState.THINKING -> "🤔 Thinking..."
+            VoiceState.SPEAKING -> "🔊 Speaking..."
+            VoiceState.IDLE -> voiceStatusNote?.takeIf { it.isNotBlank() }
+        }
+        if (bannerText != null) {
+            thinkingRow.text = bannerText
+            thinkingRow.visibility = View.VISIBLE
+        } else {
+            thinkingRow.visibility = View.GONE
+        }
+    }
+
+    private fun toggleFloatingVoice() {
+        val app = applicationContext as? FriendPulseApp ?: return
+        val voiceController = app.container.voiceController
+        if (voiceController.continuousMode.value || voiceController.voiceState.value != VoiceState.IDLE) {
+            startedVoiceFromFloating = false
+            voiceController.stopVoice(speakGoodbye = false)
+            return
+        }
+        if (!voiceController.hasRecordAudioPermission()) {
+            val msg = "Grant Mic permission in FriendPulse AI"
+            voiceStatusNote = msg
+            updateVoiceControls()
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            return
+        }
+        hideKeyboard()
+        startedVoiceFromFloating = true
+        voiceController.startContinuousVoice { spokenText ->
+            val aiEntry = app.container.orchestrator.sendFriendChatMessage(
+                sessionKey = friendSessionKey(activeAgentId),
+                agentId = activeAgentId,
+                userText = spokenText,
+                referencedThreadId = null,
+                context = applicationContext
+            )
+            aiEntry.text
+        }
     }
 
     private fun applyModeAppearance() {
@@ -383,6 +498,8 @@ class FloatingFriendService : Service() {
 
     private fun closeOverlayService() {
         val app = applicationContext as? FriendPulseApp
+        startedVoiceFromFloating = false
+        app?.container?.voiceController?.stopVoice(speakGoodbye = false)
         app?.container?.settingsStore?.updateSettings {
             it.copy(floatingOverlayEnabled = false)
         }
@@ -411,13 +528,13 @@ class FloatingFriendService : Service() {
         val app = applicationContext as? FriendPulseApp ?: return
 
         isSending = true
-        thinkingRow.visibility = View.VISIBLE
+        updateVoiceControls()
         sendButton.isEnabled = false
         sendButton.alpha = 0.55f
 
         serviceScope.launch {
             try {
-                withContext(Dispatchers.IO) {
+                val aiEntry = withContext(Dispatchers.IO) {
                     app.container.orchestrator.sendFriendChatMessage(
                         sessionKey = friendSessionKey(activeAgentId),
                         agentId = activeAgentId,
@@ -426,11 +543,15 @@ class FloatingFriendService : Service() {
                         context = applicationContext
                     )
                 }
+                val settings = app.container.settingsStore.currentSettings()
+                if (settings.voiceAutoSpeakTextReplies && !app.container.voiceController.continuousMode.value) {
+                    app.container.voiceController.speakText(aiEntry.text)
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "Floating chat send failed", t)
             } finally {
                 isSending = false
-                thinkingRow.visibility = View.GONE
+                updateVoiceControls()
                 sendButton.isEnabled = true
                 sendButton.alpha = 1f
                 refreshAgentsAndTranscript(app)
@@ -778,6 +899,27 @@ class FloatingFriendService : Service() {
             }
         }
 
+        voiceButton = TextView(this).apply {
+            text = "🎙️"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#1E293B"),
+                strokeColor = Color.parseColor("#334155"),
+                strokeDp = 1f,
+                cornerDp = 12f
+            )
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setOnClickListener { toggleFloatingVoice() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+        }
+
         sendButton = TextView(this).apply {
             text = "Send"
             setTextColor(Color.WHITE)
@@ -801,6 +943,7 @@ class FloatingFriendService : Service() {
         }
 
         inputRow.addView(inputField)
+        inputRow.addView(voiceButton)
         inputRow.addView(sendButton)
 
         expandedCardView.addView(headerRow)

@@ -454,6 +454,59 @@ fun SettingsScreen(
             }
         }
 
+        // 2b. Voice & Speech
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Voice & Speech",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    SettingsToggleRow(
+                        title = "Speak Text Replies Aloud",
+                        subtitle = "Automatically read Friend AI replies out loud even when chatting by text.",
+                        checked = settings.voiceAutoSpeakTextReplies,
+                        onCheckedChange = viewModel::updateVoiceAutoSpeak
+                    )
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "Voice Language",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    val voiceLanguages = listOf(
+                        "en-IN" to "English / Hinglish (India)",
+                        "hi-IN" to "Hindi (हिन्दी)",
+                        "en-US" to "English (US)"
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        voiceLanguages.forEach { (tag, label) ->
+                            FilterChip(
+                                selected = settings.voiceLanguageTag == tag,
+                                onClick = { viewModel.updateVoiceLanguageTag(tag) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Automation Guardrails & Quiet Hours
         item {
             Card(

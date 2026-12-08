@@ -22,6 +22,7 @@ import com.friendpulse.ai.model.ReplySuggestions
 import com.friendpulse.ai.service.AutoReplyOrchestrator
 import com.friendpulse.ai.service.NotificationAccessHelper
 import com.friendpulse.ai.service.RemoteInputCache
+import com.friendpulse.ai.voice.VoiceState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -63,6 +64,10 @@ data class MainUiState(
     val hasPostNotificationsPermission: Boolean = true,
     val isIgnoringBatteryOptimizations: Boolean = true,
     val hasOverlayPermission: Boolean = false,
+    val voiceState: VoiceState = VoiceState.IDLE,
+    val isContinuousVoiceActive: Boolean = false,
+    val voiceHeardText: String = "",
+    val voiceStatusNote: String? = null,
     val isBusy: Boolean = false,
     val isGeneratingSuggestions: Boolean = false,
     val isSendingFriendChat: Boolean = false,
@@ -110,6 +115,13 @@ private data class ControlState(
     val snackbarMessage: String? = null
 )
 
+private data class VoiceUiSnapshot(
+    val voiceState: VoiceState = VoiceState.IDLE,
+    val isContinuousVoiceActive: Boolean = false,
+    val voiceHeardText: String = "",
+    val voiceStatusNote: String? = null
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application as FriendPulseApp
@@ -117,15 +129,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = appContext.container.settingsStore
     private val aiClient = appContext.container.aiClient
     private val orchestrator = appContext.container.orchestrator
+    private val voiceController = appContext.container.voiceController
 
     private val controlState = MutableStateFlow(ControlState())
     private val dbSnapshot = MutableStateFlow(DbSnapshot())
 
+    private val voiceUiFlow = combine(
+        voiceController.voiceState,
+        voiceController.continuousMode,
+        voiceController.lastHeardText,
+        voiceController.statusNote
+    ) { vState, continuous, heard, note ->
+        VoiceUiSnapshot(
+            voiceState = vState,
+            isContinuousVoiceActive = continuous,
+            voiceHeardText = heard,
+            voiceStatusNote = note
+        )
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         settingsStore.observeSettings(),
         dbSnapshot,
-        controlState
-    ) { settings, snapshot, controls ->
+        controlState,
+        voiceUiFlow
+    ) { settings, snapshot, controls, voiceUi ->
         val effectiveAgentId = if (snapshot.agents.isNotEmpty() &&
             snapshot.agents.none { it.id == controls.selectedFriendAgentId }
         ) {
@@ -155,6 +183,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hasPostNotificationsPermission = controls.hasPostNotificationsPermission,
             isIgnoringBatteryOptimizations = controls.isIgnoringBatteryOptimizations,
             hasOverlayPermission = controls.hasOverlayPermission,
+            voiceState = voiceUi.voiceState,
+            isContinuousVoiceActive = voiceUi.isContinuousVoiceActive,
+            voiceHeardText = voiceUi.voiceHeardText,
+            voiceStatusNote = voiceUi.voiceStatusNote,
             isBusy = controls.isBusy,
             isGeneratingSuggestions = controls.isGeneratingSuggestions,
             isSendingFriendChat = controls.isSendingFriendChat,
@@ -568,7 +600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             controlState.update { it.copy(isSendingFriendChat = true) }
             try {
-                withContext(Dispatchers.IO) {
+                val aiEntry = withContext(Dispatchers.IO) {
                     orchestrator.sendFriendChatMessage(
                         sessionKey = friendSessionKey(agentId),
                         agentId = agentId,
@@ -578,6 +610,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 controlState.update { it.copy(isSendingFriendChat = false) }
+                if (settingsStore.currentSettings().voiceAutoSpeakTextReplies &&
+                    !voiceController.continuousMode.value
+                ) {
+                    voiceController.speakText(aiEntry.text)
+                }
             } catch (e: Exception) {
                 controlState.update {
                     it.copy(
@@ -587,6 +624,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun startContinuousVoice() {
+        if (!voiceController.hasRecordAudioPermission()) {
+            controlState.update {
+                it.copy(snackbarMessage = "Grant Microphone permission to talk in continuous voice mode.")
+            }
+            return
+        }
+        voiceController.startContinuousVoice { transcript ->
+            val current = uiState.value
+            val agentId = current.selectedFriendAgentId
+            val referencedId = current.referencedThreadId
+            try {
+                val aiEntry = orchestrator.sendFriendChatMessage(
+                    sessionKey = friendSessionKey(agentId),
+                    agentId = agentId,
+                    userText = transcript,
+                    referencedThreadId = referencedId,
+                    context = appContext
+                )
+                aiEntry.text
+            } catch (e: Exception) {
+                "Sorry, I ran into an error: ${e.message ?: "please try again"}"
+            }
+        }
+    }
+
+    fun stopContinuousVoice() {
+        voiceController.stopVoice(speakGoodbye = false)
+    }
+
+    fun speakText(text: String) {
+        if (text.isNotBlank()) {
+            voiceController.speakText(text)
+        }
+    }
+
+    fun updateVoiceAutoSpeak(enabled: Boolean) {
+        settingsStore.updateSettings { it.copy(voiceAutoSpeakTextReplies = enabled) }
+    }
+
+    fun updateVoiceLanguageTag(tag: String) {
+        settingsStore.updateSettings { it.copy(voiceLanguageTag = tag) }
     }
 
     fun clearFriendChat() {
