@@ -54,6 +54,10 @@ class AutoFriendNotificationService : NotificationListenerService() {
         if (pkg.isEmpty() || pkg == applicationContext.packageName) return
 
         val notification = sbn.notification ?: return
+        if (tryHandleMediaNotification(pkg, notification)) {
+            return
+        }
+
         val flags = notification.flags
         if (sbn.isOngoing ||
             (flags and Notification.FLAG_GROUP_SUMMARY) != 0 ||
@@ -108,6 +112,12 @@ class AutoFriendNotificationService : NotificationListenerService() {
                         )
                     }
 
+                    DynamicIslandState.postBanner(
+                        emoji = "📩",
+                        text = "${extracted.contactName}: ${extracted.text.take(28)}",
+                        accentColor = 0xFF6366F1.toInt()
+                    )
+
                     container.orchestrator.handleIncomingNotificationMessage(
                         context = applicationContext,
                         packageName = pkg,
@@ -129,6 +139,14 @@ class AutoFriendNotificationService : NotificationListenerService() {
         }
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        super.onNotificationRemoved(sbn)
+        val pkg = sbn?.packageName?.trim().orEmpty()
+        if (pkg.isNotEmpty()) {
+            DynamicIslandState.clearMedia(pkg)
+        }
+    }
+
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         try {
@@ -143,6 +161,74 @@ class AutoFriendNotificationService : NotificationListenerService() {
     override fun onDestroy() {
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun tryHandleMediaNotification(
+        packageName: String,
+        notification: Notification
+    ): Boolean {
+        val extras = notification.extras ?: Bundle.EMPTY
+        val isMediaApp = packageName.lowercase(Locale.ROOT) in MEDIA_PACKAGES ||
+            notification.category == Notification.CATEGORY_TRANSPORT ||
+            extras.containsKey(Notification.EXTRA_MEDIA_SESSION)
+        if (!isMediaApp) return false
+
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        if (title.isEmpty()) return true
+
+        val artist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+            .ifEmpty { extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty() }
+
+        val actions = notification.actions?.toList().orEmpty()
+        var prevAction: Notification.Action? = null
+        var playPauseAction: Notification.Action? = null
+        var nextAction: Notification.Action? = null
+
+        for (action in actions) {
+            val label = action.title?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            when {
+                prevAction == null && (label.contains("prev") || label.contains("rewind") || label.contains("back")) ->
+                    prevAction = action
+                playPauseAction == null && (label.contains("pause") || label.contains("play") || label.contains("resume")) ->
+                    playPauseAction = action
+                nextAction == null && (label.contains("next") || label.contains("forward") || label.contains("skip")) ->
+                    nextAction = action
+            }
+        }
+
+        if (playPauseAction == null && actions.isNotEmpty()) {
+            when {
+                actions.size >= 3 -> {
+                    if (prevAction == null) prevAction = actions[0]
+                    playPauseAction = actions[1]
+                    if (nextAction == null) nextAction = actions[2]
+                }
+                actions.size == 2 -> {
+                    playPauseAction = actions[0]
+                    if (nextAction == null) nextAction = actions[1]
+                }
+                else -> playPauseAction = actions[0]
+            }
+        }
+
+        val playPauseTitle = playPauseAction?.title?.toString()?.trim().orEmpty()
+        val isPlaying = when {
+            playPauseTitle.contains("pause", ignoreCase = true) -> true
+            playPauseTitle.contains("play", ignoreCase = true) -> false
+            else -> true
+        }
+
+        DynamicIslandState.updateMedia(
+            packageName = packageName,
+            appName = ConnectedAppsCatalog.displayNameForPackage(packageName),
+            title = title,
+            artist = artist,
+            isPlaying = isPlaying,
+            prevAction = prevAction,
+            playPauseAction = playPauseAction,
+            nextAction = nextAction
+        )
+        return true
     }
 
     private fun extractMessagePayload(
@@ -366,6 +452,17 @@ class AutoFriendNotificationService : NotificationListenerService() {
         private const val WAKE_LOCK_TAG = "FriendPulse:AutoReplyWake"
         private const val WAKE_LOCK_TIMEOUT_MS = 25_000L
         private val WHITESPACE_REGEX = Regex("\\s+")
+
+        private val MEDIA_PACKAGES = setOf(
+            "com.spotify.music",
+            "com.google.android.apps.youtube.music",
+            "com.apple.android.music",
+            "com.amazon.mp3",
+            "com.jio.media.jiobeats",
+            "com.gaana",
+            "com.bsbportal.music",
+            "com.sec.android.app.music"
+        )
 
         private val GENERIC_OR_SYSTEM_TITLES = setOf(
             "unknown contact",

@@ -790,7 +790,7 @@ private fun FloatingAiOverlayCard(
             }
 
             Text(
-                text = "Tap the floating pill or orb inside any app to get live news, check AI reply reports, or tell your AI friend who to reply to.",
+                text = "Float over any app with live Spotify/music controls, charging & message alerts, news, AI reply reports, and glassy floating speech captions.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -816,7 +816,7 @@ private fun FloatingAiOverlayCard(
                 FilterChip(
                     selected = !floatingIslandMode,
                     onClick = { onSelectIslandMode(false) },
-                    label = { Text("Small Floating Orb") },
+                    label = { Text("Cute Glassy Orb") },
                     leadingIcon = if (!floatingIslandMode) {
                         {
                             Icon(
@@ -828,6 +828,16 @@ private fun FloatingAiOverlayCard(
                     } else null
                 )
             }
+
+            Text(
+                text = if (floatingIslandMode) {
+                    "Reacts live to Spotify/music, charging, headphones, messages & voice."
+                } else {
+                    "Animated cute orb with glassy floating speech captions when AI talks."
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
 
             if (!hasOverlayPermission) {
                 Button(

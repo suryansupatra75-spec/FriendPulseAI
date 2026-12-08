@@ -5,15 +5,19 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
@@ -33,6 +37,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.friendpulse.ai.FriendPulseApp
 import com.friendpulse.ai.MainActivity
 import com.friendpulse.ai.data.DatabaseHelper
@@ -66,12 +71,18 @@ class FloatingFriendService : Service() {
     private lateinit var pillEmojiView: TextView
     private lateinit var pillStatusView: TextView
 
-    private lateinit var collapsedOrbView: FrameLayout
-    private lateinit var orbEmojiView: TextView
+    private lateinit var collapsedOrbView: CuteOrbView
+
+    private lateinit var speechBubbleFrame: FrameLayout
+    private lateinit var speechBubbleView: TextView
+    private lateinit var speechBubbleParams: WindowManager.LayoutParams
 
     private lateinit var expandedCardView: LinearLayout
     private lateinit var headerRow: LinearLayout
     private lateinit var agentSwitcherButton: TextView
+    private lateinit var musicMiniBar: LinearLayout
+    private lateinit var musicTrackLabel: TextView
+    private lateinit var musicPlayPauseBtn: TextView
     private lateinit var transcriptScroll: ScrollView
     private lateinit var transcriptContainer: LinearLayout
     private lateinit var thinkingRow: TextView
@@ -79,12 +90,20 @@ class FloatingFriendService : Service() {
     private lateinit var voiceButton: TextView
     private lateinit var sendButton: TextView
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var hideBubbleRunnable: Runnable? = null
+    private var speechBubbleAttached = false
+    private var receiverRegistered = false
+
     private var overlayAttached = false
     private var isExpanded = false
     private var isIslandMode = true
     private var hasUserDragged = false
     private var currentStatusText = "Ready"
     private var currentVoiceState = VoiceState.IDLE
+    private var currentSpokenText = ""
+    private var currentMediaTrack: MediaTrackState? = null
+    private var currentBanner: IslandActivityBanner? = null
     private var isContinuousVoiceActive = false
     private var startedVoiceFromFloating = false
     private var voiceStatusNote: String? = null
@@ -95,11 +114,29 @@ class FloatingFriendService : Service() {
     private var observersStarted = false
     private var transcriptJob: Job? = null
 
+    private val systemEventReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_POWER_CONNECTED ->
+                    DynamicIslandState.postBanner("⚡", "Charging", 0xFFF59E0B.toInt())
+                Intent.ACTION_POWER_DISCONNECTED ->
+                    DynamicIslandState.postBanner("🔋", "Unplugged", 0xFF94A3B8.toInt())
+                Intent.ACTION_HEADSET_PLUG -> {
+                    val state = intent.getIntExtra("state", -1)
+                    if (state == 1) {
+                        DynamicIslandState.postBanner("🎧", "Headphones Connected", 0xFF38BDF8.toInt())
+                    }
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         buildOverlayViews()
         initLayoutParams()
+        registerSystemEventReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -151,6 +188,9 @@ class FloatingFriendService : Service() {
                 speakGoodbye = false
             )
         }
+        unregisterSystemEventReceiver()
+        hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideBubbleRunnable = null
         transcriptJob?.cancel()
         serviceScope.cancel()
         removeOverlaySafely()
@@ -231,6 +271,15 @@ class FloatingFriendService : Service() {
             gravity = Gravity.TOP or Gravity.START
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
         }
+        speechBubbleParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
         positionForCollapsedMode()
     }
 
@@ -256,6 +305,7 @@ class FloatingFriendService : Service() {
     }
 
     private fun removeOverlaySafely() {
+        hideSpeechBubbleImmediately()
         if (!overlayAttached) return
         try {
             hideKeyboard()
@@ -317,6 +367,25 @@ class FloatingFriendService : Service() {
                 updateVoiceControls()
             }
         }
+        serviceScope.launch {
+            container.voiceController.currentSpokenText.collectLatest { spoken ->
+                currentSpokenText = spoken
+                updateSpeechBubble()
+            }
+        }
+        serviceScope.launch {
+            DynamicIslandState.mediaTrack.collectLatest { track ->
+                currentMediaTrack = track
+                updateAgentAndStatusViews()
+                updateMusicMiniBar()
+            }
+        }
+        serviceScope.launch {
+            DynamicIslandState.activityBanner.collectLatest { banner ->
+                currentBanner = banner
+                updateAgentAndStatusViews()
+            }
+        }
     }
 
     private fun refreshAgentsAndTranscript(app: FriendPulseApp) {
@@ -364,21 +433,161 @@ class FloatingFriendService : Service() {
     private fun updateAgentAndStatusViews() {
         val agent = activeAgent()
         pillEmojiView.text = agent.emoji
-        pillStatusView.text = when (currentVoiceState) {
-            VoiceState.LISTENING -> "🎙️ Listening..."
-            VoiceState.THINKING -> "🤔 Thinking..."
-            VoiceState.SPEAKING -> "🔊 Speaking..."
-            VoiceState.IDLE -> if (isContinuousVoiceActive) "🎙️ Voice Ready" else currentStatusText
+
+        val activeBanner = currentBanner?.takeIf { it.expiresAtMs > System.currentTimeMillis() }
+        val media = currentMediaTrack
+
+        val (pillText, dotColor) = when {
+            currentVoiceState == VoiceState.LISTENING ->
+                "🎙️ Listening..." to Color.parseColor("#EF4444")
+            currentVoiceState == VoiceState.THINKING ->
+                "🤔 Thinking..." to Color.parseColor("#F59E0B")
+            currentVoiceState == VoiceState.SPEAKING ->
+                "🔊 Speaking..." to Color.parseColor("#38BDF8")
+            activeBanner != null ->
+                "${activeBanner.emoji} ${activeBanner.text}" to activeBanner.accentColor
+            media != null -> {
+                val trackSummary = if (media.artist.isNotEmpty()) {
+                    "🎵 ${media.title} • ${media.artist}"
+                } else {
+                    "🎵 ${media.title}"
+                }
+                trackSummary to Color.parseColor("#1DB954")
+            }
+            isContinuousVoiceActive ->
+                "🎙️ Voice Ready" to Color.parseColor("#10B981")
+            else ->
+                currentStatusText to Color.parseColor("#10B981")
         }
-        val dotColor = when (currentVoiceState) {
-            VoiceState.LISTENING -> Color.parseColor("#EF4444")
-            VoiceState.THINKING -> Color.parseColor("#F59E0B")
-            VoiceState.SPEAKING -> Color.parseColor("#38BDF8")
-            VoiceState.IDLE -> Color.parseColor("#10B981")
-        }
+
+        pillStatusView.text = pillText
         pillDotView.background = roundedDrawable(fillColor = dotColor, cornerDp = 4f)
-        orbEmojiView.text = agent.emoji
+        collapsedOrbView.setOrbState(
+            voiceState = currentVoiceState,
+            isMusicPlaying = media?.isPlaying == true,
+            agentEmoji = agent.emoji
+        )
         agentSwitcherButton.text = "${agent.emoji} ${agent.name} ▾"
+        updateSpeechBubble()
+    }
+
+    private fun updateMusicMiniBar() {
+        val track = currentMediaTrack
+        if (track == null) {
+            musicMiniBar.visibility = View.GONE
+            return
+        }
+        musicMiniBar.visibility = View.VISIBLE
+        musicTrackLabel.text = if (track.artist.isNotEmpty()) {
+            "🎵 ${track.title} — ${track.artist}"
+        } else {
+            "🎵 ${track.title}"
+        }
+        musicPlayPauseBtn.text = if (track.isPlaying) "⏸️" else "▶️"
+    }
+
+    private fun updateSpeechBubble() {
+        val shouldShow = currentVoiceState == VoiceState.SPEAKING &&
+            currentSpokenText.isNotBlank() &&
+            !isExpanded &&
+            overlayAttached
+
+        if (shouldShow) {
+            hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
+            hideBubbleRunnable = null
+            speechBubbleView.text = currentSpokenText
+            positionSpeechBubble()
+            if (!speechBubbleAttached) {
+                try {
+                    windowManager.addView(speechBubbleFrame, speechBubbleParams)
+                    speechBubbleAttached = true
+                } catch (_: Throwable) {
+                    // Ignore overlay attach errors if permission revoked
+                }
+            } else {
+                try {
+                    windowManager.updateViewLayout(speechBubbleFrame, speechBubbleParams)
+                } catch (_: Throwable) {
+                    // Ignore transient layout error
+                }
+            }
+            return
+        }
+
+        if (speechBubbleAttached && hideBubbleRunnable == null) {
+            val delayMs = if (isExpanded) 0L else 1_800L
+            if (delayMs == 0L) {
+                hideSpeechBubbleImmediately()
+            } else {
+                val runnable = Runnable {
+                    hideBubbleRunnable = null
+                    hideSpeechBubbleImmediately()
+                }
+                hideBubbleRunnable = runnable
+                mainHandler.postDelayed(runnable, delayMs)
+            }
+        }
+    }
+
+    private fun positionSpeechBubble() {
+        val metrics = resources.displayMetrics
+        val bubbleWidth = dp(250)
+        val anchorWidth = if (isIslandMode) dp(ISLAND_WIDTH_DP) else dp(ORB_SIZE_DP)
+        val anchorHeight = if (isIslandMode) dp(ISLAND_HEIGHT_DP) else dp(ORB_SIZE_DP)
+        val centeredX = layoutParams.x + (anchorWidth - bubbleWidth) / 2
+        val maxX = (metrics.widthPixels - bubbleWidth - dp(8)).coerceAtLeast(dp(8))
+        speechBubbleParams.x = centeredX.coerceIn(dp(8), maxX)
+
+        val belowY = layoutParams.y + anchorHeight + dp(8)
+        speechBubbleParams.y = if (belowY + dp(80) < metrics.heightPixels) {
+            belowY
+        } else {
+            (layoutParams.y - dp(80)).coerceAtLeast(dp(8))
+        }
+    }
+
+    private fun hideSpeechBubbleImmediately() {
+        hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideBubbleRunnable = null
+        if (!speechBubbleAttached) return
+        try {
+            windowManager.removeViewImmediate(speechBubbleFrame)
+        } catch (_: Throwable) {
+            // Safe no-op
+        } finally {
+            speechBubbleAttached = false
+        }
+    }
+
+    private fun registerSystemEventReceiver() {
+        if (receiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_HEADSET_PLUG)
+        }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                systemEventReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            receiverRegistered = true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to register system event receiver", t)
+        }
+    }
+
+    private fun unregisterSystemEventReceiver() {
+        if (!receiverRegistered) return
+        try {
+            unregisterReceiver(systemEventReceiver)
+        } catch (_: Throwable) {
+            // Safe no-op
+        } finally {
+            receiverRegistered = false
+        }
     }
 
     private fun updateVoiceControls() {
@@ -672,29 +881,35 @@ class FloatingFriendService : Service() {
         collapsedPillView.addView(pillStatusView)
         attachDragAndTapListener(collapsedPillView) { expandPanel() }
 
-        // 2. Collapsed Small Floating Orb
-        collapsedOrbView = FrameLayout(this).apply {
-            background = roundedDrawable(
-                fillColor = Color.parseColor("#4F46E5"),
-                strokeColor = Color.parseColor("#A5B4FC"),
-                strokeDp = 1.5f,
-                cornerDp = (ORB_SIZE_DP / 2f)
-            )
-            elevation = dp(8).toFloat()
+        // 2. Collapsed Cute Glassy Orb
+        collapsedOrbView = CuteOrbView(this).apply {
             layoutParams = FrameLayout.LayoutParams(dp(ORB_SIZE_DP), dp(ORB_SIZE_DP))
         }
+        attachDragAndTapListener(collapsedOrbView) { expandPanel() }
 
-        orbEmojiView = TextView(this).apply {
-            text = "😊"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-            gravity = Gravity.CENTER
+        // 2b. Floating Glassy Speech Bubble Caption
+        speechBubbleFrame = FrameLayout(this)
+        speechBubbleView = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            maxWidth = dp(250)
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
+            background = roundedDrawable(
+                fillColor = 0xCC11162B.toInt(),
+                strokeColor = 0x66FFFFFF,
+                strokeDp = 1f,
+                cornerDp = 18f
+            )
+            elevation = dp(10).toFloat()
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener { hideSpeechBubbleImmediately() }
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        collapsedOrbView.addView(orbEmojiView)
-        attachDragAndTapListener(collapsedOrbView) { expandPanel() }
+        speechBubbleFrame.addView(speechBubbleView)
 
         // 3. Expanded Compact Floating Friend Popup
         expandedCardView = LinearLayout(this).apply {
@@ -812,6 +1027,65 @@ class FloatingFriendService : Service() {
             inputField.setSelection(inputField.text.length)
             focusInputAndShowKeyboard()
         })
+
+        // Glassy Music Mini-Bar (visible when Spotify / music track is active)
+        musicMiniBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#16221C"),
+                strokeColor = 0x551DB954,
+                strokeDp = 1f,
+                cornerDp = 12f
+            )
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+
+        musicTrackLabel = TextView(this).apply {
+            setTextColor(Color.parseColor("#DCFCE7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener {
+                val pkg = currentMediaTrack?.packageName ?: return@setOnClickListener
+                val launchIntent = packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (launchIntent != null) {
+                    runCatching { startActivity(launchIntent) }
+                }
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        val musicPrevBtn = createMediaControlButton("⏮️") {
+            DynamicIslandState.triggerPrev(this)
+        }
+        musicPlayPauseBtn = createMediaControlButton("⏯️") {
+            DynamicIslandState.triggerPlayPause(this)
+        }
+        val musicNextBtn = createMediaControlButton("⏭️", isLast = true) {
+            DynamicIslandState.triggerNext(this)
+        }
+
+        musicMiniBar.addView(musicTrackLabel)
+        musicMiniBar.addView(musicPrevBtn)
+        musicMiniBar.addView(musicPlayPauseBtn)
+        musicMiniBar.addView(musicNextBtn)
 
         // Transcript ScrollView
         transcriptContainer = LinearLayout(this).apply {
@@ -948,6 +1222,7 @@ class FloatingFriendService : Service() {
 
         expandedCardView.addView(headerRow)
         expandedCardView.addView(quickRow)
+        expandedCardView.addView(musicMiniBar)
         expandedCardView.addView(transcriptScroll)
         expandedCardView.addView(thinkingRow)
         expandedCardView.addView(inputRow)
@@ -955,6 +1230,29 @@ class FloatingFriendService : Service() {
         rootFrame.addView(collapsedPillView)
         rootFrame.addView(collapsedOrbView)
         rootFrame.addView(expandedCardView)
+    }
+
+    private fun createMediaControlButton(
+        label: String,
+        isLast: Boolean = false,
+        onClick: () -> Unit
+    ): TextView = TextView(this).apply {
+        text = label
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        gravity = Gravity.CENTER
+        background = roundedDrawable(
+            fillColor = Color.parseColor("#1E3A2A"),
+            cornerDp = 8f
+        )
+        setPadding(dp(7), dp(4), dp(7), dp(4))
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            if (!isLast) marginEnd = dp(4)
+        }
     }
 
     private fun createQuickChip(
@@ -1082,7 +1380,7 @@ class FloatingFriendService : Service() {
 
         private const val ISLAND_WIDTH_DP = 210
         private const val ISLAND_HEIGHT_DP = 38
-        private const val ORB_SIZE_DP = 52
+        private const val ORB_SIZE_DP = 60
         private const val EXPANDED_WIDTH_DP = 310
 
         const val ACTION_START = "com.friendpulse.ai.action.FLOATING_START"

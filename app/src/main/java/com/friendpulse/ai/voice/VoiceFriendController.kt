@@ -70,6 +70,9 @@ class VoiceFriendController(
     private val _callStartedAtMs = MutableStateFlow<Long?>(null)
     val callStartedAtMs: StateFlow<Long?> = _callStartedAtMs.asStateFlow()
 
+    private val _currentSpokenText = MutableStateFlow("")
+    val currentSpokenText: StateFlow<String> = _currentSpokenText.asStateFlow()
+
     private val elevenLabsClient = ElevenLabsTtsClient()
 
     private data class QueuedSpeech(
@@ -599,6 +602,7 @@ class VoiceFriendController(
         val callback = activeUtteranceCallback
         activeUtteranceId = null
         activeUtteranceCallback = null
+        _currentSpokenText.value = ""
         callback?.invoke()
     }
 
@@ -612,10 +616,12 @@ class VoiceFriendController(
 
         val spokenText = VoiceCommandHelper.sanitizeForSpeech(rawText)
         if (spokenText.isEmpty()) {
+            _currentSpokenText.value = ""
             onComplete?.invoke()
             return
         }
 
+        _currentSpokenText.value = spokenText
         val settings = settingsStore.currentSettings()
         val useElevenLabs = settings.elevenLabsEnabled &&
             settings.elevenLabsApiKey.isNotBlank() &&
@@ -691,6 +697,7 @@ class VoiceFriendController(
         )
 
         if (ttsFailed) {
+            _currentSpokenText.value = ""
             onComplete?.invoke()
             return
         }
@@ -729,6 +736,7 @@ class VoiceFriendController(
             releaseMediaPlayerAndFile(player, mp3File)
             val cb = activeMediaCompletion
             activeMediaCompletion = null
+            _currentSpokenText.value = ""
             if (token == sessionToken) {
                 cb?.invoke()
             }
@@ -882,6 +890,7 @@ class VoiceFriendController(
     }
 
     private fun stopSpeakingInternal() {
+        _currentSpokenText.value = ""
         ttsSynthesisJob?.cancel()
         ttsSynthesisJob = null
         stopMediaPlayerAndTempFile()
