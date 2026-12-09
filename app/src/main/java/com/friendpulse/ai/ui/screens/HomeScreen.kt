@@ -176,6 +176,15 @@ fun HomeScreen(
             )
         }
 
+        // 2b-2. Screen Control Access (Accessibility)
+        item {
+            ScreenControlAccessCard(
+                hasAccessibilityAccess = uiState.hasAccessibilityAccess,
+                onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                onOpenAppInfo = viewModel::openAppInfoSettings
+            )
+        }
+
         // 2c. Floating AI & Dynamic Island Card
         item {
             FloatingAiOverlayCard(
@@ -750,6 +759,107 @@ private fun BatteryOptimizationCard(
             } else {
                 TextButton(onClick = onOpenBatterySettings) {
                     Text("Battery Settings")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenControlAccessCard(
+    hasAccessibilityAccess: Boolean,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenAppInfo: () -> Unit
+) {
+    val containerColor = if (hasAccessibilityAccess) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+    } else {
+        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (hasAccessibilityAccess) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (hasAccessibilityAccess) {
+                            Icons.Filled.CheckCircle
+                        } else {
+                            Icons.Filled.AutoAwesome
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (hasAccessibilityAccess) {
+                            "Screen Control: Active"
+                        } else {
+                            "Screen Control: Needs Setup"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Lets AI open apps, type, search, and scroll on your screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (!hasAccessibilityAccess) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onOpenAccessibilitySettings,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Enable Screen Access", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAppInfo,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("App Info", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Text(
+                    text = "Android 13+ tip: If the toggle is greyed out in Accessibility, open App Info -> ⋮ (top right) -> Allow restricted settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                TextButton(onClick = onOpenAccessibilitySettings) {
+                    Text("Accessibility Settings")
                 }
             }
         }

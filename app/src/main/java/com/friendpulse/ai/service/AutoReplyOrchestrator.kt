@@ -19,6 +19,8 @@ import com.friendpulse.ai.ai.AiProviderClient
 import com.friendpulse.ai.ai.DirectReplyParser
 import com.friendpulse.ai.ai.FloatingCommandIntent
 import com.friendpulse.ai.ai.FreeNewsFetcher
+import com.friendpulse.ai.ai.ScreenActionParser
+import com.friendpulse.ai.ai.ScreenCommand
 import com.friendpulse.ai.data.ConnectedAppsCatalog
 import com.friendpulse.ai.data.ConversationRepository
 import com.friendpulse.ai.data.DatabaseHelper
@@ -32,6 +34,7 @@ import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.PendingDraft
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -548,14 +551,19 @@ class AutoReplyOrchestrator(
             }
 
             FloatingCommandIntent.NORMAL_CHAT -> {
-                generateNormalFriendReply(
-                    settings = settings,
-                    agent = agent,
-                    userText = cleanText,
-                    priorHistory = priorFriendHistory,
-                    referencedThreadId = cleanRefId,
-                    spokenCallMode = spokenCallMode
-                )
+                val screenCmd = ScreenActionParser.parse(cleanText)
+                if (screenCmd != null) {
+                    executeScreenCommand(context, screenCmd)
+                } else {
+                    generateNormalFriendReply(
+                        settings = settings,
+                        agent = agent,
+                        userText = cleanText,
+                        priorHistory = priorFriendHistory,
+                        referencedThreadId = cleanRefId,
+                        spokenCallMode = spokenCallMode
+                    )
+                }
             }
         }
 
@@ -665,6 +673,7 @@ class AutoReplyOrchestrator(
         val referencedHistory = referencedThread
             ?.let { repository.getMessagesForThread(it.id, limit = 30) }
             .orEmpty()
+        val digest = buildRecentAutomationDigest(maxThreads = 8)
 
         val (replyText, _) = aiClient.generateFriendChatReply(
             settings = settings,
@@ -673,9 +682,149 @@ class AutoReplyOrchestrator(
             friendHistory = priorHistory,
             referencedThread = referencedThread,
             referencedHistory = referencedHistory,
-            spokenCallMode = spokenCallMode
+            spokenCallMode = spokenCallMode,
+            recentAutomationDigest = digest
         )
         return replyText
+    }
+
+    private fun buildRecentAutomationDigest(maxThreads: Int = 8): String {
+        val threads = repository.getAllThreads().take(maxThreads)
+        if (threads.isEmpty()) return ""
+        val draftsByThread = repository.getPendingDrafts().groupBy { it.threadId }
+
+        return buildString {
+            for (thread in threads) {
+                val recentMessages = repository.getMessagesForThread(thread.id, limit = 3)
+                val latestIncoming = recentMessages.lastOrNull { it.isIncoming }
+                val latestOutgoing = recentMessages.lastOrNull { !it.isIncoming }
+                val pendingDraft = draftsByThread[thread.id]?.firstOrNull()
+
+                val parts = mutableListOf<String>()
+                if (latestIncoming != null) {
+                    parts.add("Incoming: \"${latestIncoming.text.trim().replace('\n', ' ').take(90)}\"")
+                }
+                if (latestOutgoing != null) {
+                    val label = if (latestOutgoing.isAiGenerated) {
+                        "AI Replied (${latestOutgoing.agentName ?: latestOutgoing.senderName})"
+                    } else {
+                        "You Replied"
+                    }
+                    parts.add("$label: \"${latestOutgoing.text.trim().replace('\n', ' ').take(90)}\"")
+                }
+                if (pendingDraft != null) {
+                    parts.add("Pending Draft: \"${pendingDraft.primaryDraft.trim().replace('\n', ' ').take(80)}\"")
+                }
+                if (parts.isNotEmpty()) {
+                    appendLine("- [${thread.appName}] ${thread.contactName}: ${parts.joinToString(" | ")}")
+                }
+            }
+        }.trim()
+    }
+
+    private suspend fun executeScreenCommand(
+        context: Context?,
+        command: ScreenCommand
+    ): String {
+        val taskTitle = when (command) {
+            is ScreenCommand.OpenApp -> "Open ${command.appQuery}"
+            is ScreenCommand.SearchInApp -> if (command.appQuery != null) {
+                "Search ${command.appQuery}: ${command.searchQuery}"
+            } else {
+                "Search: ${command.searchQuery}"
+            }
+            is ScreenCommand.TypeText -> "Type text"
+            is ScreenCommand.TapTarget -> "Tap ${command.targetText}"
+            is ScreenCommand.Scroll -> "Scroll ${command.direction}"
+            is ScreenCommand.GlobalNav -> "Go ${command.action}"
+            ScreenCommand.ReadScreen -> "Read screen"
+        }
+        val taskId = recordCallTask(taskTitle, "RUNNING")
+
+        if (command is ScreenCommand.OpenApp) {
+            val service = FriendPulseAccessibilityService.instance
+            val launched = when {
+                service != null -> service.openApp(command.appQuery)
+                context != null -> FriendPulseAccessibilityService.openAppWithContext(context, command.appQuery)
+                else -> false
+            }
+            updateCallTaskStatus(taskId, if (launched) "DONE" else "FAILED")
+            return if (launched) {
+                _islandStatus.value = "Opened ${command.appQuery}"
+                "Opened ${command.appQuery} for you!"
+            } else {
+                "I couldn't find an installed app matching \"${command.appQuery}\"."
+            }
+        }
+
+        val service = FriendPulseAccessibilityService.instance
+        if (service == null) {
+            updateCallTaskStatus(taskId, "BLOCKED")
+            return "Please enable FriendPulse Screen Control in Home -> Screen Access so I can control your screen."
+        }
+
+        return when (command) {
+            is ScreenCommand.SearchInApp -> {
+                if (!command.appQuery.isNullOrBlank()) {
+                    val opened = service.openApp(command.appQuery)
+                    if (!opened) {
+                        updateCallTaskStatus(taskId, "FAILED")
+                        return "I couldn't find \"${command.appQuery}\" on your device."
+                    }
+                    delay(1_300L)
+                }
+                var typed = service.typeText(command.searchQuery, submitSearch = true)
+                if (!typed) {
+                    service.clickByText("Search")
+                    delay(450L)
+                    typed = service.typeText(command.searchQuery, submitSearch = true)
+                }
+                updateCallTaskStatus(taskId, if (typed) "DONE" else "INFO")
+                if (typed) {
+                    _islandStatus.value = "Searched ${command.searchQuery}"
+                    val targetLabel = command.appQuery?.let { " in $it" }.orEmpty()
+                    "Searched \"${command.searchQuery}\"$targetLabel!"
+                } else {
+                    "Opened${command.appQuery?.let { " $it" }.orEmpty()}, but couldn't find an active search box."
+                }
+            }
+
+            is ScreenCommand.TypeText -> {
+                val ok = service.typeText(command.text, submitSearch = command.submit)
+                updateCallTaskStatus(taskId, if (ok) "DONE" else "INFO")
+                if (ok) "Typed \"${command.text}\"." else "I couldn't find an active text input box on screen."
+            }
+
+            is ScreenCommand.TapTarget -> {
+                val ok = service.clickByText(command.targetText)
+                updateCallTaskStatus(taskId, if (ok) "DONE" else "INFO")
+                if (ok) "Tapped \"${command.targetText}\"." else "I couldn't find \"${command.targetText}\" on screen."
+            }
+
+            is ScreenCommand.Scroll -> {
+                val ok = service.scroll(command.direction)
+                updateCallTaskStatus(taskId, if (ok) "DONE" else "INFO")
+                if (ok) "Scrolled ${command.direction}." else "Couldn't scroll ${command.direction} on this screen."
+            }
+
+            is ScreenCommand.GlobalNav -> {
+                val ok = service.performNav(command.action)
+                updateCallTaskStatus(taskId, if (ok) "DONE" else "INFO")
+                if (ok) "Performed ${command.action}." else "Couldn't perform ${command.action}."
+            }
+
+            ScreenCommand.ReadScreen -> {
+                val summary = service.readScreenSummary(maxItems = 20)
+                updateCallTaskStatus(taskId, "DONE")
+                if (summary.isBlank()) {
+                    "I don't see readable text on the current screen."
+                } else {
+                    "On your screen right now:\n$summary"
+                }
+            }
+
+            is ScreenCommand.OpenApp -> ""
+        }
     }
 
     private fun executeDirectReplyCommand(

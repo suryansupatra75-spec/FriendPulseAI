@@ -769,4 +769,113 @@ class AiEngineTest {
         assertTrue(callPrompt.contains("LIVE VOICE PHONE CALL"))
         assertTrue(callPrompt.contains("Never use markdown, bullet points, asterisks, or emojis."))
     }
+
+    @Test
+    fun screenActionParser_parsesCommandsWithoutHijackingDirectReplies() {
+        assertEquals(
+            ScreenCommand.SearchInApp(appQuery = "YouTube", searchQuery = "lofi music"),
+            ScreenActionParser.parse("open YouTube and search lofi music")
+        )
+        assertEquals(
+            ScreenCommand.SearchInApp(appQuery = "YouTube", searchQuery = "lofi music"),
+            ScreenActionParser.parse("search lofi music on YouTube")
+        )
+        assertEquals(
+            ScreenCommand.SearchInApp(appQuery = null, searchQuery = "pizza"),
+            ScreenActionParser.parse("search pizza")
+        )
+        assertEquals(
+            ScreenCommand.OpenApp("WhatsApp"),
+            ScreenActionParser.parse("open WhatsApp")
+        )
+        assertEquals(
+            ScreenCommand.OpenApp("Instagram"),
+            ScreenActionParser.parse("Instagram kholo")
+        )
+        assertEquals(
+            ScreenCommand.TypeText("hello friend", submit = false),
+            ScreenActionParser.parse("type hello friend")
+        )
+        assertEquals(
+            ScreenCommand.TypeText("I am busy", submit = false),
+            ScreenActionParser.parse("likho I am busy")
+        )
+        assertEquals(
+            ScreenCommand.TapTarget("Send"),
+            ScreenActionParser.parse("tap Send")
+        )
+        assertEquals(
+            ScreenCommand.TapTarget("Subscribe"),
+            ScreenActionParser.parse("click Subscribe")
+        )
+        assertEquals(
+            ScreenCommand.Scroll("down"),
+            ScreenActionParser.parse("scroll down")
+        )
+        assertEquals(
+            ScreenCommand.Scroll("down"),
+            ScreenActionParser.parse("niche scroll karo")
+        )
+        assertEquals(
+            ScreenCommand.Scroll("up"),
+            ScreenActionParser.parse("scroll up")
+        )
+        assertEquals(
+            ScreenCommand.GlobalNav("back"),
+            ScreenActionParser.parse("go back")
+        )
+        assertEquals(
+            ScreenCommand.GlobalNav("home"),
+            ScreenActionParser.parse("go home")
+        )
+        assertEquals(
+            ScreenCommand.GlobalNav("recents"),
+            ScreenActionParser.parse("open recents")
+        )
+        assertEquals(
+            ScreenCommand.ReadScreen,
+            ScreenActionParser.parse("what is on my screen")
+        )
+        assertEquals(
+            ScreenCommand.ReadScreen,
+            ScreenActionParser.parse("read my screen")
+        )
+
+        // Must NOT hijack DirectReplyParser messaging commands
+        assertNull(ScreenActionParser.parse("reply to Maya that I am on my way"))
+        assertNull(ScreenActionParser.parse("tell Rahul on instagram haan bhai 5 min"))
+        assertNull(ScreenActionParser.parse("Maya ko bolo ki abhi busy hu"))
+    }
+
+    @Test
+    fun offlineFriendBrainAndPromptBuilder_useRecentAutomationDigest() {
+        val digest = """
+            - [WhatsApp] Maya: Incoming: "Where are you?" | AI Replied (Buddy): "On my way!"
+            - [Instagram] Rahul: Incoming: "Kal milte hai?" | Pending Draft: "Haan bhai!"
+        """.trimIndent()
+
+        val systemPrompt = PromptBuilder.buildFriendChatSystemPrompt(
+            settings = AppSettings(userDisplayName = "Surya"),
+            agent = buddyAgent(),
+            referencedThread = null,
+            referencedHistory = emptyList(),
+            userMessage = "What did Maya text?",
+            recentAutomationDigest = digest
+        )
+        assertTrue(systemPrompt.contains("RECENT AUTOMATION MESSAGES & REPLIES"))
+        assertTrue(systemPrompt.contains("Maya"))
+
+        val reply = OfflineFriendBrain.generateFriendChatReply(
+            userMessage = "What did Maya text and what did you reply?",
+            agent = buddyAgent(),
+            history = emptyList(),
+            referencedThread = null,
+            referencedHistory = emptyList(),
+            userDisplayName = "Surya",
+            recentAutomationDigest = digest
+        )
+        assertTrue(reply.contains("Maya"))
+        assertTrue(reply.contains("Where are you?"))
+        assertTrue(reply.contains("On my way!"))
+    }
 }

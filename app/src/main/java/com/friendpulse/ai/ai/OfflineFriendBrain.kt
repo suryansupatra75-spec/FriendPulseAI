@@ -125,7 +125,8 @@ object OfflineFriendBrain {
         referencedThread: ConversationThread?,
         referencedHistory: List<ChatMessage>,
         userDisplayName: String,
-        languageMode: ReplyLanguageMode = ReplyLanguageMode.AUTO_DETECT
+        languageMode: ReplyLanguageMode = ReplyLanguageMode.AUTO_DETECT,
+        recentAutomationDigest: String = ""
     ): String {
         val name = extractFirstName(userDisplayName.ifBlank { "Friend" })
         val cleanedMsg = userMessage.trim()
@@ -143,6 +144,16 @@ object OfflineFriendBrain {
                 friendLanguage = targetLang,
                 languageMode = languageMode
             )
+        }
+
+        val cleanedDigest = recentAutomationDigest.trim()
+        if (cleanedDigest.isNotEmpty() && isAutomationDigestQuestion(lower)) {
+            buildDigestMemoryReply(
+                lower = lower,
+                digest = cleanedDigest,
+                userFirstName = name,
+                targetLang = targetLang
+            )?.let { return it }
         }
 
         return when (targetLang) {
@@ -1060,6 +1071,59 @@ object OfflineFriendBrain {
         val cleaned = fullName.trim()
         if (cleaned.isEmpty()) return "there"
         return cleaned.split(Regex("\\s+")).firstOrNull()?.ifEmpty { "there" } ?: "there"
+    }
+
+    private fun isAutomationDigestQuestion(lower: String): Boolean {
+        return containsAny(
+            lower,
+            "what did", "who messaged", "who texted", "did you reply", "what did you reply",
+            "recent messages", "recent texts", "messages", "texts", "kya message",
+            "kya reply kiya", "kisne message", "kisne text", "किसने मैसेज", "क्या जवाब"
+        )
+    }
+
+    private fun buildDigestMemoryReply(
+        lower: String,
+        digest: String,
+        userFirstName: String,
+        targetLang: DetectedLanguage
+    ): String? {
+        val lines = digest.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+
+        val stopTokens = setOf(
+            "what", "did", "who", "you", "reply", "replied", "text", "texted",
+            "message", "messages", "messaged", "recent", "texts", "the", "and",
+            "for", "from", "with", "about", "kya", "kiya", "kisne"
+        )
+        val queryTokens = Regex("[a-zA-Z0-9]+")
+            .findAll(lower)
+            .map { it.value }
+            .filter { it.length >= 3 && it !in stopTokens }
+            .toList()
+
+        val matched = if (queryTokens.isNotEmpty()) {
+            lines.filter { line ->
+                val lineLower = line.lowercase(Locale.ROOT)
+                queryTokens.any { token -> lineLower.contains(token) }
+            }
+        } else {
+            emptyList()
+        }
+
+        val selected = (if (matched.isNotEmpty()) matched else lines).take(4)
+        val summaryBody = selected.joinToString("\n")
+
+        return when (targetLang) {
+            DetectedLanguage.HINGLISH ->
+                "Ye rahi recent messages aur replies ki update $userFirstName:\n$summaryBody"
+            DetectedLanguage.HINDI_DEVANAGARI ->
+                "यह रहे हाल के संदेश और जवाब $userFirstName:\n$summaryBody"
+            else ->
+                "Here is what came in and what was replied recently, $userFirstName:\n$summaryBody"
+        }
     }
 
     private fun truncateForQuote(text: String, maxChars: Int): String {

@@ -21,6 +21,7 @@ import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
 import com.friendpulse.ai.service.AutoReplyOrchestrator
+import com.friendpulse.ai.service.FriendPulseAccessibilityService
 import com.friendpulse.ai.service.NotificationAccessHelper
 import com.friendpulse.ai.service.RemoteInputCache
 import com.friendpulse.ai.voice.VoiceState
@@ -65,6 +66,7 @@ data class MainUiState(
     val hasPostNotificationsPermission: Boolean = true,
     val isIgnoringBatteryOptimizations: Boolean = true,
     val hasOverlayPermission: Boolean = false,
+    val hasAccessibilityAccess: Boolean = false,
     val voiceState: VoiceState = VoiceState.IDLE,
     val isContinuousVoiceActive: Boolean = false,
     val voiceHeardText: String = "",
@@ -109,6 +111,7 @@ private data class ControlState(
     val hasPostNotificationsPermission: Boolean = true,
     val isIgnoringBatteryOptimizations: Boolean = true,
     val hasOverlayPermission: Boolean = false,
+    val hasAccessibilityAccess: Boolean = false,
     val isBusy: Boolean = false,
     val isGeneratingSuggestions: Boolean = false,
     val isSendingFriendChat: Boolean = false,
@@ -207,6 +210,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hasPostNotificationsPermission = controls.hasPostNotificationsPermission,
             isIgnoringBatteryOptimizations = controls.isIgnoringBatteryOptimizations,
             hasOverlayPermission = controls.hasOverlayPermission,
+            hasAccessibilityAccess = controls.hasAccessibilityAccess,
             voiceState = voiceUi.voiceState,
             isContinuousVoiceActive = voiceUi.isContinuousVoiceActive,
             voiceHeardText = voiceUi.voiceHeardText,
@@ -295,6 +299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val notifAccess = NotificationAccessHelper.isNotificationServiceEnabled(appContext)
         val ignoringBattery = NotificationAccessHelper.isIgnoringBatteryOptimizations(appContext)
         val overlayGranted = NotificationAccessHelper.canDrawOverlays(appContext)
+        val accessibilityGranted = FriendPulseAccessibilityService.isEnabled()
         val postNotifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 appContext,
@@ -311,7 +316,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasNotificationAccess = notifAccess,
                 hasPostNotificationsPermission = postNotifGranted,
                 isIgnoringBatteryOptimizations = ignoringBattery,
-                hasOverlayPermission = overlayGranted
+                hasOverlayPermission = overlayGranted,
+                hasAccessibilityAccess = accessibilityGranted
             )
         }
         dbSnapshot.update { it.copy(selectedThreadHasLiveReply = liveReply) }
@@ -331,6 +337,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openOverlaySettings() {
         NotificationAccessHelper.openOverlaySettings(appContext)
+    }
+
+    fun openAccessibilitySettings() {
+        FriendPulseAccessibilityService.openAccessibilitySettings(appContext)
     }
 
     fun toggleFloatingOverlay(enabled: Boolean) {

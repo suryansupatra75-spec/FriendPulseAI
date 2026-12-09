@@ -281,7 +281,8 @@ object PromptBuilder {
         referencedThread: ConversationThread?,
         referencedHistory: List<ChatMessage>,
         userMessage: String = "",
-        spokenCallMode: Boolean = false
+        spokenCallMode: Boolean = false,
+        recentAutomationDigest: String = ""
     ): String {
         val displayName = settings.userDisplayName.trim().ifEmpty { "Friend" }
         val userNotes = settings.userPersonaNotes.trim()
@@ -335,6 +336,13 @@ object PromptBuilder {
                     appendLine("Latest known message preview: ${referencedThread.lastMessagePreview.trim()}")
                 }
                 appendLine("Use this conversation memory naturally when $displayName asks about ${referencedThread.contactName}, wants a recap, or wants advice on how to reply.")
+            }
+
+            val cleanedDigest = recentAutomationDigest.trim()
+            if (cleanedDigest.isNotEmpty()) {
+                appendLine()
+                appendLine("RECENT AUTOMATION MESSAGES & REPLIES (use this to answer any question about who texted and what FriendPulse replied):")
+                appendLine(cleanedDigest)
             }
         }.trim()
     }

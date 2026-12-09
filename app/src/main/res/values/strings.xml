@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">FriendPulse AI</string>
     <string name="notification_listener_label">FriendPulse AI Auto-Reply</string>
+    <string name="accessibility_service_label">FriendPulse AI Screen Control</string>
+    <string name="accessibility_service_description">Allows FriendPulse AI to open apps, type, search, tap, and scroll on your screen when you ask.</string>
 </resources>

@@ -171,6 +171,21 @@ Have a natural phone-call-style conversation with your AI friend while it runs m
 
 ---
 
+## 9. AI Screen Control & Recent Message Memory
+
+FriendPulse AI can both recall recent incoming texts/auto-replies in conversation and perform hands-free actions across apps on your screen:
+
+- **Enable Screen Control Access**:
+  - On the **Home** screen, tap **Enable Screen Access** in the **Screen Control Access** card (or open **Android Settings → Accessibility → FriendPulse AI Screen Control** and toggle it **ON**).
+  - *Android 13–15 Tip*: If Android greys out the toggle for a sideloaded APK, first enable **Allow restricted settings** in **Android Settings → Apps → FriendPulse AI → ⋮**.
+- **Voice & Text Screen Commands**:
+  - Open apps & search: *"open YouTube and search lofi music"*, *"launch Spotify"*, *"Instagram kholo"*
+  - Interact with the screen: *"scroll down"*, *"tap Send"*, *"type hello friend"*, *"go back"*, *"what is on my screen?"*
+- **Full Automation Memory**:
+  - Ask your AI friend or call companion anytime: *"what did Maya text?"*, *"who messaged me?"*, or *"what did you reply today?"*—it reads recent incoming messages, auto-replies, and pending drafts directly from your local chat memory.
+
+---
+
 ## Privacy & Architecture Notes
 
 - **Local-First Storage**: Conversation threads, messages, pending drafts, agent definitions, and settings live locally on your device (`friendpulse.db` and `SharedPreferences`).
