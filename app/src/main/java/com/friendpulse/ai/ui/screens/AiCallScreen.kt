@@ -258,6 +258,14 @@ fun AiCallScreen(
                     color = Color.White
                 )
 
+                if (!uiState.isCallMuted && uiState.voiceState == VoiceState.LISTENING) {
+                    Text(
+                        text = "⚡ Jarvis Hands-Free • Just Speak",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF5EEAD4)
+                    )
+                }
+
                 val captionText = when {
                     uiState.voiceHeardText.isNotBlank() -> "\"${uiState.voiceHeardText}\""
                     !uiState.voiceStatusNote.isNullOrBlank() -> uiState.voiceStatusNote

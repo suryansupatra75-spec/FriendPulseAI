@@ -106,6 +106,7 @@ class VoiceFriendController(
 
     private var consecutiveRecoverableErrors = 0
     private var consecutiveHardErrors = 0
+    private var fastCallVoiceMode = false
 
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -116,15 +117,19 @@ class VoiceFriendController(
     fun isSpeechRecognitionAvailable(): Boolean =
         SpeechRecognizer.isRecognitionAvailable(appContext)
 
-    fun startCallSession(onTranscript: suspend (String) -> String) {
+    fun startCallSession(
+        spokenCallMode: Boolean = true,
+        onTranscript: suspend (String) -> String
+    ) {
         _isMuted.value = false
         _callStartedAtMs.value = System.currentTimeMillis()
-        startContinuousVoice(onTranscript)
+        startContinuousVoice(spokenCallMode = spokenCallMode, onTranscript = onTranscript)
     }
 
     fun endCallSession() {
         _callStartedAtMs.value = null
         _isMuted.value = false
+        fastCallVoiceMode = false
         stopVoice(speakGoodbye = false)
     }
 
@@ -156,12 +161,16 @@ class VoiceFriendController(
         return nextMuted
     }
 
-    fun startContinuousVoice(onTranscript: suspend (String) -> String) {
+    fun startContinuousVoice(
+        spokenCallMode: Boolean = false,
+        onTranscript: suspend (String) -> String
+    ) {
         runOnMain {
             if (!hasRecordAudioPermission()) {
                 _continuousMode.value = false
                 _callStartedAtMs.value = null
                 _isMuted.value = false
+                fastCallVoiceMode = false
                 _voiceState.value = VoiceState.IDLE
                 _statusNote.value = "Grant Mic permission in FriendPulse AI"
                 return@runOnMain
@@ -170,6 +179,7 @@ class VoiceFriendController(
                 _continuousMode.value = false
                 _callStartedAtMs.value = null
                 _isMuted.value = false
+                fastCallVoiceMode = false
                 _voiceState.value = VoiceState.IDLE
                 _statusNote.value = "Speech recognition service is unavailable on this device"
                 return@runOnMain
@@ -183,6 +193,7 @@ class VoiceFriendController(
             destroyRecognizer()
             stopSpeakingInternal()
 
+            fastCallVoiceMode = spokenCallMode
             activeTranscriptHandler = onTranscript
             consecutiveRecoverableErrors = 0
             consecutiveHardErrors = 0
@@ -228,6 +239,7 @@ class VoiceFriendController(
         _continuousMode.value = false
         _callStartedAtMs.value = null
         _isMuted.value = false
+        fastCallVoiceMode = false
         runOnMain {
             sessionToken++
             recognizerAttemptId++
@@ -315,6 +327,18 @@ class VoiceFriendController(
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    850L
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    650L
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                    300L
+                )
             }
             _voiceState.value = VoiceState.LISTENING
             recognizer.startListening(intent)
@@ -638,7 +662,8 @@ class VoiceFriendController(
                         apiKey = settings.elevenLabsApiKey,
                         voiceId = settings.elevenLabsVoiceId,
                         text = spokenText,
-                        modelId = settings.elevenLabsModelId.ifBlank { "eleven_multilingual_v2" }
+                        modelId = settings.elevenLabsModelId.ifBlank { "eleven_multilingual_v2" },
+                        useFastModel = fastCallVoiceMode
                     )
                     bytesResult.mapCatching { bytes ->
                         val tempFile = File(
@@ -963,7 +988,7 @@ class VoiceFriendController(
 
     companion object {
         private const val TAG = "VoiceFriendController"
-        private const val POST_TTS_RESTART_DELAY_MS = 350L
+        private const val POST_TTS_RESTART_DELAY_MS = 120L
         private const val RECOVERABLE_RESTART_DELAY_MS = 500L
         private const val HARD_ERROR_RESTART_DELAY_MS = 1_200L
         private const val MAX_RECOVERABLE_ERRORS = 12

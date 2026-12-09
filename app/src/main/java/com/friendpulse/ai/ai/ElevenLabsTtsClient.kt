@@ -21,6 +21,7 @@ class ElevenLabsTtsClient {
         private const val BASE_URL = "https://api.elevenlabs.io/v1"
         private const val DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"
         private const val DEFAULT_MODEL_ID = "eleven_multilingual_v2"
+        const val FAST_FLASH_MODEL = "eleven_flash_v2_5"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 15_000
     }
@@ -46,7 +47,8 @@ class ElevenLabsTtsClient {
         apiKey: String,
         voiceId: String,
         text: String,
-        modelId: String = DEFAULT_MODEL_ID
+        modelId: String = DEFAULT_MODEL_ID,
+        useFastModel: Boolean = false
     ): Result<ByteArray> {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -59,7 +61,13 @@ class ElevenLabsTtsClient {
         val cleanVoiceId = voiceId.trim().ifEmpty { DEFAULT_VOICE_ID }
         val encodedVoiceId = URLEncoder.encode(cleanVoiceId, StandardCharsets.UTF_8.name())
         val endpoint = "$BASE_URL/text-to-speech/$encodedVoiceId"
-        val payload = buildTtsPayload(cleanText, modelId)
+        val trimmedModel = modelId.trim()
+        val effectiveModel = if (useFastModel && (trimmedModel.isEmpty() || trimmedModel == DEFAULT_MODEL_ID)) {
+            FAST_FLASH_MODEL
+        } else {
+            trimmedModel.ifEmpty { DEFAULT_MODEL_ID }
+        }
+        val payload = buildTtsPayload(cleanText, effectiveModel)
 
         return withContext(Dispatchers.IO) {
             var connection: HttpURLConnection? = null

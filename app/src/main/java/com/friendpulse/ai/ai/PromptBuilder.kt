@@ -341,12 +341,13 @@ object PromptBuilder {
 
     fun buildFriendChatMessagesList(
         friendHistory: List<FriendChatEntry>,
-        userMessage: String
+        userMessage: String,
+        maxHistoryItems: Int = MAX_FRIEND_CHAT_HISTORY
     ): List<Pair<String, String>> {
         val cleanedUserMessage = userMessage.trim()
         val entries = friendHistory
             .filter { it.text.isNotBlank() }
-            .takeLast(MAX_FRIEND_CHAT_HISTORY)
+            .takeLast(maxHistoryItems.coerceAtLeast(0))
 
         val result = ArrayList<Pair<String, String>>(entries.size + 1)
         for (entry in entries) {

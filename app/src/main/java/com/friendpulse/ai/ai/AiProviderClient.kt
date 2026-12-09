@@ -84,7 +84,8 @@ class AiProviderClient {
             val response = requestCompletion(
                 settings = settings,
                 systemPrompt = systemPrompt,
-                messages = listOf("user" to userPrompt)
+                messages = listOf("user" to userPrompt),
+                maxOutputTokens = MAX_TOKENS
             )
             response.fold(
                 onSuccess = { rawText ->
@@ -142,14 +143,22 @@ class AiProviderClient {
         )
         val messages = PromptBuilder.buildFriendChatMessagesList(
             friendHistory = friendHistory,
-            userMessage = userMessage
+            userMessage = userMessage,
+            maxHistoryItems = if (spokenCallMode) 8 else 16
         )
+
+        val maxTokens = if (spokenCallMode) 140 else 400
+        val connectTimeout = if (spokenCallMode) 10_000 else CONNECT_TIMEOUT_MS
+        val readTimeout = if (spokenCallMode) 12_000 else 18_000
 
         return withContext(Dispatchers.IO) {
             val response = requestCompletion(
                 settings = settings,
                 systemPrompt = systemPrompt,
-                messages = messages
+                messages = messages,
+                maxOutputTokens = maxTokens,
+                connectTimeoutMs = connectTimeout,
+                readTimeoutMs = readTimeout
             )
             response.fold(
                 onSuccess = { rawText ->
@@ -286,20 +295,40 @@ class AiProviderClient {
     private fun requestCompletion(
         settings: AppSettings,
         systemPrompt: String,
-        messages: List<Pair<String, String>>
+        messages: List<Pair<String, String>>,
+        maxOutputTokens: Int = 400,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = 18_000
     ): Result<String> {
         return when (settings.providerType) {
             AiProviderType.OFFLINE_FRIEND -> Result.failure(IllegalStateException("Offline mode does not use HTTP."))
-            AiProviderType.GEMINI_FREE -> callGemini(settings, systemPrompt, messages)
+            AiProviderType.GEMINI_FREE -> callGemini(
+                settings = settings,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                maxOutputTokens = maxOutputTokens,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs
+            )
             AiProviderType.GROQ_FREE,
-            AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(settings, systemPrompt, messages)
+            AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(
+                settings = settings,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                maxOutputTokens = maxOutputTokens,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs
+            )
         }
     }
 
     private fun callGemini(
         settings: AppSettings,
         systemPrompt: String,
-        messages: List<Pair<String, String>>
+        messages: List<Pair<String, String>>,
+        maxOutputTokens: Int = 400,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = 18_000
     ): Result<String> {
         val baseUrl = settings.effectiveBaseUrl().trimEnd('/')
         val model = settings.effectiveModelName().removePrefix("models/")
@@ -327,13 +356,15 @@ class AiProviderClient {
                 "generationConfig",
                 JSONObject()
                     .put("temperature", TEMPERATURE)
-                    .put("maxOutputTokens", MAX_TOKENS)
+                    .put("maxOutputTokens", maxOutputTokens)
             )
 
         return executePostJson(
             urlString = endpoint,
             headers = mapOf("Content-Type" to "application/json"),
-            body = payload.toString()
+            body = payload.toString(),
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs
         ).mapCatching { responseBody ->
             val root = JSONObject(responseBody)
             val candidates = root.optJSONArray("candidates")
@@ -361,7 +392,10 @@ class AiProviderClient {
     private fun callOpenAiCompatible(
         settings: AppSettings,
         systemPrompt: String,
-        messages: List<Pair<String, String>>
+        messages: List<Pair<String, String>>,
+        maxOutputTokens: Int = 400,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = 18_000
     ): Result<String> {
         val rawBase = settings.effectiveBaseUrl().trimEnd('/')
         val endpoint = if (rawBase.endsWith("/chat/completions")) {
@@ -390,7 +424,7 @@ class AiProviderClient {
             .put("model", settings.effectiveModelName())
             .put("messages", messageArray)
             .put("temperature", TEMPERATURE)
-            .put("max_tokens", MAX_TOKENS)
+            .put("max_tokens", maxOutputTokens)
 
         val headers = linkedMapOf("Content-Type" to "application/json")
         val trimmedKey = settings.apiKey.trim()
@@ -401,7 +435,9 @@ class AiProviderClient {
         return executePostJson(
             urlString = endpoint,
             headers = headers,
-            body = payload.toString()
+            body = payload.toString(),
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs
         ).mapCatching { responseBody ->
             val root = JSONObject(responseBody)
             val choices = root.optJSONArray("choices")
@@ -433,15 +469,17 @@ class AiProviderClient {
     private fun executePostJson(
         urlString: String,
         headers: Map<String, String>,
-        body: String
+        body: String,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS
     ): Result<String> {
         var connection: HttpURLConnection? = null
         return try {
             val url = URL(urlString)
             connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 doInput = true
                 doOutput = true
                 for ((key, value) in headers) {

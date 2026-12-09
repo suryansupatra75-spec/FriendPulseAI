@@ -725,6 +725,24 @@ class AiEngineTest {
 
         val customPayload = JSONObject(client.buildTtsPayload("Hello", ""))
         assertEquals("eleven_multilingual_v2", customPayload.getString("model_id"))
+        assertEquals("eleven_flash_v2_5", ElevenLabsTtsClient.FAST_FLASH_MODEL)
+    }
+
+    @Test
+    fun promptBuilder_respectsMaxHistoryItemsForFastCallMode() {
+        val entries = (1..12).map { idx ->
+            FriendChatEntry(
+                sessionKey = "s",
+                agentId = "agent_buddy",
+                agentName = "Buddy",
+                isUser = idx % 2 == 1,
+                text = "Turn $idx"
+            )
+        }
+        val capped = PromptBuilder.buildFriendChatMessagesList(entries, "Latest question", maxHistoryItems = 8)
+        assertEquals(9, capped.size)
+        assertEquals("user" to "Turn 5", capped.first())
+        assertEquals("user" to "Latest question", capped.last())
     }
 
     @Test

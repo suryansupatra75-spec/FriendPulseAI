@@ -1,6 +1,7 @@
 package com.friendpulse.ai.ui.screens
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -66,9 +68,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.friendpulse.ai.model.ConnectedApp
 import com.friendpulse.ai.model.PendingDraft
 import com.friendpulse.ai.ui.AppTab
@@ -82,11 +86,20 @@ fun HomeScreen(
     viewModel: MainViewModel
 ) {
     var showAddAppDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         viewModel.refreshPermissions()
+    }
+
+    val micCallPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.startLiveCall()
+        }
     }
 
     LazyColumn(
@@ -102,6 +115,42 @@ fun HomeScreen(
                 onToggleAutoSend = viewModel::toggleAutoSendGlobal,
                 onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) }
             )
+        }
+
+        // 1b. Quick Jarvis Call CTA
+        item {
+            Button(
+                onClick = {
+                    val hasMic = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasMic) {
+                        viewModel.startLiveCall()
+                    } else {
+                        micCallPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                ),
+                shape = MaterialTheme.shapes.medium,
+                contentPadding = PaddingValues(vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Call,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "📞 Call AI Friend (Jarvis Mode)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
         // 2. Notification Access & Android Permissions Card
@@ -831,9 +880,9 @@ private fun FloatingAiOverlayCard(
 
             Text(
                 text = if (floatingIslandMode) {
-                    "Reacts live to Spotify/music, charging, headphones, messages & voice."
+                    "Reacts live to Spotify/music, charging, headphones, messages & voice. Long-press the pill anytime to toggle hands-free Jarvis voice!"
                 } else {
-                    "Animated cute orb with glassy floating speech captions when AI talks."
+                    "Animated cute orb with glassy floating speech captions when AI talks. Long-press the Cute Orb anywhere on screen to toggle Jarvis voice!"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary

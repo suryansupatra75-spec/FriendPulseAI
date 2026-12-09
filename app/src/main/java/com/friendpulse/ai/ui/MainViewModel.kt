@@ -703,7 +703,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startLiveCall() {
         if (!voiceController.hasRecordAudioPermission()) {
             controlState.update {
-                it.copy(snackbarMessage = "Grant Microphone permission to call your AI friend.")
+                it.copy(snackbarMessage = "Please grant Microphone permission to start Jarvis Call")
             }
             return
         }

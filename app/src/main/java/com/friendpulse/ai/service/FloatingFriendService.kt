@@ -24,6 +24,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -102,6 +103,7 @@ class FloatingFriendService : Service() {
     private var currentStatusText = "Ready"
     private var currentVoiceState = VoiceState.IDLE
     private var currentSpokenText = ""
+    private var currentHeardText = ""
     private var currentMediaTrack: MediaTrackState? = null
     private var currentBanner: IslandActivityBanner? = null
     private var isContinuousVoiceActive = false
@@ -374,6 +376,12 @@ class FloatingFriendService : Service() {
             }
         }
         serviceScope.launch {
+            container.voiceController.lastHeardText.collectLatest { heard ->
+                currentHeardText = heard
+                updateSpeechBubble()
+            }
+        }
+        serviceScope.launch {
             DynamicIslandState.mediaTrack.collectLatest { track ->
                 currentMediaTrack = track
                 updateAgentAndStatusViews()
@@ -487,15 +495,21 @@ class FloatingFriendService : Service() {
     }
 
     private fun updateSpeechBubble() {
-        val shouldShow = currentVoiceState == VoiceState.SPEAKING &&
-            currentSpokenText.isNotBlank() &&
-            !isExpanded &&
-            overlayAttached
+        val bubbleText = when {
+            isExpanded || !overlayAttached -> null
+            currentVoiceState == VoiceState.SPEAKING && currentSpokenText.isNotBlank() ->
+                currentSpokenText
+            currentVoiceState == VoiceState.LISTENING ->
+                if (currentHeardText.isNotBlank()) "🎙️ $currentHeardText" else "🎙️ Listening... speak now"
+            currentVoiceState == VoiceState.THINKING ->
+                "⚡ Thinking..."
+            else -> null
+        }
 
-        if (shouldShow) {
+        if (bubbleText != null) {
             hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
             hideBubbleRunnable = null
-            speechBubbleView.text = currentSpokenText
+            speechBubbleView.text = bubbleText
             positionSpeechBubble()
             if (!speechBubbleAttached) {
                 try {
@@ -644,17 +658,36 @@ class FloatingFriendService : Service() {
             return
         }
         hideKeyboard()
+        collapseToIcon()
         startedVoiceFromFloating = true
-        voiceController.startContinuousVoice { spokenText ->
+        voiceController.startContinuousVoice(spokenCallMode = true) { spokenText ->
             val aiEntry = app.container.orchestrator.sendFriendChatMessage(
                 sessionKey = friendSessionKey(activeAgentId),
                 agentId = activeAgentId,
                 userText = spokenText,
                 referencedThreadId = null,
-                context = applicationContext
+                context = applicationContext,
+                spokenCallMode = true
             )
             aiEntry.text
         }
+    }
+
+    private fun collapseToIcon() {
+        collapsePanel()
+    }
+
+    private fun launchFullScreenCall() {
+        collapsePanel()
+        val intent = Intent(this, MainActivity::class.java).apply {
+            putExtra(EXTRA_START_LIVE_CALL, true)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+        }
+        startActivity(intent)
     }
 
     private fun applyModeAppearance() {
@@ -879,13 +912,21 @@ class FloatingFriendService : Service() {
         collapsedPillView.addView(pillDotView)
         collapsedPillView.addView(pillEmojiView)
         collapsedPillView.addView(pillStatusView)
-        attachDragAndTapListener(collapsedPillView) { expandPanel() }
+        attachDragAndTapListener(
+            target = collapsedPillView,
+            onTap = { expandPanel() },
+            onLongPress = { toggleFloatingVoice() }
+        )
 
         // 2. Collapsed Cute Glassy Orb
         collapsedOrbView = CuteOrbView(this).apply {
             layoutParams = FrameLayout.LayoutParams(dp(ORB_SIZE_DP), dp(ORB_SIZE_DP))
         }
-        attachDragAndTapListener(collapsedOrbView) { expandPanel() }
+        attachDragAndTapListener(
+            target = collapsedOrbView,
+            onTap = { expandPanel() },
+            onLongPress = { toggleFloatingVoice() }
+        )
 
         // 2b. Floating Glassy Speech Bubble Caption
         speechBubbleFrame = FrameLayout(this)
@@ -957,6 +998,25 @@ class FloatingFriendService : Service() {
             )
         }
 
+        val callButton = TextView(this).apply {
+            text = "📞 Call"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedDrawable(
+                fillColor = Color.parseColor("#059669"),
+                cornerDp = 12f
+            )
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            setOnClickListener { launchFullScreenCall() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(6)
+            }
+        }
+
         val headerSpacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
@@ -1000,6 +1060,7 @@ class FloatingFriendService : Service() {
         }
 
         headerRow.addView(agentSwitcherButton)
+        headerRow.addView(callButton)
         headerRow.addView(headerSpacer)
         headerRow.addView(collapseButton)
         headerRow.addView(closeButton)
@@ -1283,13 +1344,25 @@ class FloatingFriendService : Service() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachDragAndTapListener(target: View, onTap: (() -> Unit)?) {
+    private fun attachDragAndTapListener(
+        target: View,
+        onTap: (() -> Unit)?,
+        onLongPress: (() -> Unit)? = null
+    ) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
         var moved = false
+        var longPressTriggered = false
+        var longPressRunnable: Runnable? = null
+
+        fun cancelLongPress() {
+            longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+            longPressRunnable = null
+        }
 
         target.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -1299,6 +1372,20 @@ class FloatingFriendService : Service() {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     moved = false
+                    longPressTriggered = false
+                    cancelLongPress()
+                    if (onLongPress != null) {
+                        val runnable = Runnable {
+                            longPressRunnable = null
+                            if (!moved) {
+                                longPressTriggered = true
+                                target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                onLongPress.invoke()
+                            }
+                        }
+                        longPressRunnable = runnable
+                        mainHandler.postDelayed(runnable, longPressTimeoutMs)
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1307,6 +1394,7 @@ class FloatingFriendService : Service() {
                     if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         moved = true
                         hasUserDragged = true
+                        cancelLongPress()
                     }
                     if (moved && overlayAttached) {
                         layoutParams.x = initialX + dx
@@ -1314,6 +1402,10 @@ class FloatingFriendService : Service() {
                         clampParamsToScreen()
                         try {
                             windowManager.updateViewLayout(rootFrame, layoutParams)
+                            if (speechBubbleAttached) {
+                                positionSpeechBubble()
+                                windowManager.updateViewLayout(speechBubbleFrame, speechBubbleParams)
+                            }
                         } catch (_: Throwable) {
                             // Ignore transient window update error
                         }
@@ -1321,10 +1413,15 @@ class FloatingFriendService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                    cancelLongPress()
+                    if (!moved && !longPressTriggered) {
                         onTap?.invoke()
                     }
                     true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelLongPress()
+                    false
                 }
                 else -> false
             }
@@ -1386,5 +1483,6 @@ class FloatingFriendService : Service() {
         const val ACTION_START = "com.friendpulse.ai.action.FLOATING_START"
         const val ACTION_STOP = "com.friendpulse.ai.action.FLOATING_STOP"
         const val ACTION_REFRESH_MODE = "com.friendpulse.ai.action.FLOATING_REFRESH"
+        const val EXTRA_START_LIVE_CALL = "extra_start_live_call"
     }
 }
