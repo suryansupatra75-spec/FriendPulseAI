@@ -856,7 +856,8 @@ class FloatingFriendService : Service() {
         val metrics = resources.displayMetrics
         val approxWidth = when {
             isExpanded -> dp(EXPANDED_WIDTH_DP)
-            isIslandMode -> dp(ISLAND_WIDTH_DP)
+            isIslandMode -> currentIslandWidthPx.takeIf { it > 0 }
+                ?: dp(if (isIslandCompactActive) ISLAND_ACTIVE_WIDTH_DP else ISLAND_IDLE_WIDTH_DP)
             else -> dp(ORB_SIZE_DP)
         }
         val approxHeight = if (isExpanded) dp(340) else dp(52)
