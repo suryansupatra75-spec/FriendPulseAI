@@ -3,8 +3,11 @@ package com.friendpulse.ai.ui
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -147,13 +150,20 @@ fun FriendPulseRoot(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
         ) {
-            when (uiState.activeTab) {
-                AppTab.HOME -> HomeScreen(uiState = uiState, viewModel = viewModel)
-                AppTab.CHATS -> ConversationsScreen(uiState = uiState, viewModel = viewModel)
-                AppTab.FRIEND_AI -> FriendChatScreen(uiState = uiState, viewModel = viewModel)
-                AppTab.AGENTS -> AgentsScreen(uiState = uiState, viewModel = viewModel)
-                AppTab.SETTINGS -> SettingsScreen(uiState = uiState, viewModel = viewModel)
+            Crossfade(
+                targetState = uiState.activeTab,
+                animationSpec = tween(durationMillis = 220),
+                label = "tabCrossfade"
+            ) { targetTab ->
+                when (targetTab) {
+                    AppTab.HOME -> HomeScreen(uiState = uiState, viewModel = viewModel)
+                    AppTab.CHATS -> ConversationsScreen(uiState = uiState, viewModel = viewModel)
+                    AppTab.FRIEND_AI -> FriendChatScreen(uiState = uiState, viewModel = viewModel)
+                    AppTab.AGENTS -> AgentsScreen(uiState = uiState, viewModel = viewModel)
+                    AppTab.SETTINGS -> SettingsScreen(uiState = uiState, viewModel = viewModel)
+                }
             }
         }
     }

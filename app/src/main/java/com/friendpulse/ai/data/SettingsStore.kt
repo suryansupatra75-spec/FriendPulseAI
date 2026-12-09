@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.friendpulse.ai.model.AiProviderType
 import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.EmojiLevel
+import com.friendpulse.ai.model.OrbVisualStyle
 import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyLength
@@ -233,6 +234,13 @@ class SettingsStore(context: Context) {
                         defaults.emojiLevel.name
                     ),
                     defaults.emojiLevel
+                ),
+                orbVisualStyle = OrbVisualStyle.fromName(
+                    settingsPrefs.getString(
+                        KEY_ORB_VISUAL_STYLE,
+                        defaults.orbVisualStyle.name
+                    ),
+                    defaults.orbVisualStyle
                 )
             )
         )
@@ -272,6 +280,7 @@ class SettingsStore(context: Context) {
             .putLong(KEY_QUICK_STATUS_EXPIRES_AT_MS, settings.quickStatusExpiresAtMs)
             .putString(KEY_REPLY_LENGTH, settings.replyLength.name)
             .putString(KEY_EMOJI_LEVEL, settings.emojiLevel.name)
+            .putString(KEY_ORB_VISUAL_STYLE, settings.orbVisualStyle.name)
             .apply()
     }
 
@@ -322,5 +331,6 @@ class SettingsStore(context: Context) {
         private const val KEY_QUICK_STATUS_EXPIRES_AT_MS = "quick_status_expires_at_ms"
         private const val KEY_REPLY_LENGTH = "reply_length"
         private const val KEY_EMOJI_LEVEL = "emoji_level"
+        private const val KEY_ORB_VISUAL_STYLE = "orb_visual_style"
     }
 }

@@ -18,6 +18,7 @@ import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.EmojiLevel
 import com.friendpulse.ai.model.FollowUpReminder
 import com.friendpulse.ai.model.FriendChatEntry
+import com.friendpulse.ai.model.OrbVisualStyle
 import com.friendpulse.ai.model.PendingDraft
 import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.model.ReplyLanguageMode
@@ -398,6 +399,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setFloatingIslandMode(islandMode: Boolean) {
         val updated = settingsStore.updateSettings { it.copy(floatingIslandMode = islandMode) }
+        if (updated.floatingOverlayEnabled && NotificationAccessHelper.canDrawOverlays(appContext)) {
+            NotificationAccessHelper.startFloatingService(appContext)
+        }
+    }
+
+    fun updateOrbVisualStyle(style: OrbVisualStyle) {
+        val updated = settingsStore.updateSettings { it.copy(orbVisualStyle = style) }
         if (updated.floatingOverlayEnabled && NotificationAccessHelper.canDrawOverlays(appContext)) {
             NotificationAccessHelper.startFloatingService(appContext)
         }

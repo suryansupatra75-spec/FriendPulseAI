@@ -1,11 +1,13 @@
 package com.friendpulse.ai.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,8 +56,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -116,6 +122,15 @@ fun AiCallScreen(
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulseScale"
+    )
+    val haloRotation by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "nebulaRotation"
     )
     val shouldPulse = !uiState.isCallMuted &&
         (uiState.voiceState == VoiceState.LISTENING || uiState.voiceState == VoiceState.SPEAKING)
@@ -214,30 +229,54 @@ fun AiCallScreen(
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(170.dp)
+                    modifier = Modifier.size(182.dp)
                 ) {
-                    Box(
+                    Canvas(
                         modifier = Modifier
-                            .size(152.dp)
+                            .size(174.dp)
                             .graphicsLayer {
                                 scaleX = circleScale
                                 scaleY = circleScale
                             }
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    uiState.isCallMuted -> Color(0xFF64748B).copy(alpha = 0.22f)
-                                    uiState.voiceState == VoiceState.SPEAKING -> Color(0xFF5EEAD4).copy(alpha = 0.22f)
-                                    uiState.voiceState == VoiceState.THINKING -> Color(0xFFFCD34D).copy(alpha = 0.20f)
-                                    else -> Color(0xFF818CF8).copy(alpha = 0.28f)
-                                }
+                    ) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val radius = size.minDimension / 2f - 8.dp.toPx()
+                        val nebulaColors = if (uiState.isCallMuted) {
+                            listOf(
+                                Color(0xFF64748B).copy(alpha = 0.35f),
+                                Color(0xFF475569).copy(alpha = 0.2f),
+                                Color(0xFF64748B).copy(alpha = 0.35f)
                             )
-                    )
+                        } else {
+                            listOf(
+                                Color(0xFFEE00FF),
+                                Color(0xFF7C3AED),
+                                Color(0xFF3B82F6),
+                                Color(0xFF5EEAD4),
+                                Color(0xFFEE00FF)
+                            )
+                        }
+                        rotate(degrees = if (uiState.isCallMuted) 0f else haloRotation, pivot = center) {
+                            drawCircle(
+                                brush = Brush.sweepGradient(colors = nebulaColors, center = center),
+                                radius = radius,
+                                center = center,
+                                style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                            drawArc(
+                                color = Color.White.copy(alpha = if (uiState.isCallMuted) 0.12f else 0.72f),
+                                startAngle = -35f,
+                                sweepAngle = 65f,
+                                useCenter = false,
+                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
-                            .size(116.dp)
+                            .size(118.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF2B2868)),
+                            .background(Color(0xFF090418)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(text = activeAgent.emoji, fontSize = 52.sp)

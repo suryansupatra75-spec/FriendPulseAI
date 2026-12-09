@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -78,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.friendpulse.ai.model.ConnectedApp
 import com.friendpulse.ai.model.FollowUpReminder
+import com.friendpulse.ai.model.OrbVisualStyle
 import com.friendpulse.ai.model.PendingDraft
 import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.ui.AppTab
@@ -91,6 +93,7 @@ fun HomeScreen(
     viewModel: MainViewModel
 ) {
     var showAddAppDialog by remember { mutableStateOf(false) }
+    var permissionsExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -158,36 +161,110 @@ fun HomeScreen(
             }
         }
 
-        // 2. Notification Access & Android Permissions Card
-        item {
-            NotificationAccessCard(
-                hasNotificationAccess = uiState.hasNotificationAccess,
-                hasPostNotifications = uiState.hasPostNotificationsPermission,
-                onOpenNotificationSettings = viewModel::openNotificationSettings,
-                onOpenAppInfo = viewModel::openAppInfoSettings,
-                onRequestPostNotifications = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // 2. Clean Collapsible Permissions Summary (shows only missing cards, or 1-line green pill when all 4 active)
+        val allFourGranted = uiState.hasNotificationAccess &&
+            uiState.isIgnoringBatteryOptimizations &&
+            uiState.hasOverlayPermission &&
+            uiState.hasAccessibilityAccess &&
+            uiState.hasPostNotificationsPermission
+
+        if (allFourGranted && !permissionsExpanded) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp))
+                        .animateContentSize()
+                        .clickable { permissionsExpanded = true }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "✓ All 4 System Permissions Active",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Text(
+                            text = "Manage",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
-            )
-        }
+            }
+        } else {
+            if (allFourGranted) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "System Permissions",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(onClick = { permissionsExpanded = false }) {
+                            Text("Collapse")
+                        }
+                    }
+                }
+            }
 
-        // 2b. Keep Running When Screen Is Off (Battery Optimization)
-        item {
-            BatteryOptimizationCard(
-                isIgnoringBatteryOptimizations = uiState.isIgnoringBatteryOptimizations,
-                onOpenBatterySettings = viewModel::openBatteryOptimizationSettings
-            )
-        }
+            if (!uiState.hasNotificationAccess || !uiState.hasPostNotificationsPermission || permissionsExpanded) {
+                item {
+                    NotificationAccessCard(
+                        hasNotificationAccess = uiState.hasNotificationAccess,
+                        hasPostNotifications = uiState.hasPostNotificationsPermission,
+                        onOpenNotificationSettings = viewModel::openNotificationSettings,
+                        onOpenAppInfo = viewModel::openAppInfoSettings,
+                        onRequestPostNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    )
+                }
+            }
 
-        // 2b-2. Screen Control Access (Accessibility)
-        item {
-            ScreenControlAccessCard(
-                hasAccessibilityAccess = uiState.hasAccessibilityAccess,
-                onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
-                onOpenAppInfo = viewModel::openAppInfoSettings
-            )
+            if (!uiState.isIgnoringBatteryOptimizations || permissionsExpanded) {
+                item {
+                    BatteryOptimizationCard(
+                        isIgnoringBatteryOptimizations = uiState.isIgnoringBatteryOptimizations,
+                        onOpenBatterySettings = viewModel::openBatteryOptimizationSettings
+                    )
+                }
+            }
+
+            if (!uiState.hasAccessibilityAccess || permissionsExpanded) {
+                item {
+                    ScreenControlAccessCard(
+                        hasAccessibilityAccess = uiState.hasAccessibilityAccess,
+                        onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                        onOpenAppInfo = viewModel::openAppInfoSettings
+                    )
+                }
+            }
         }
 
         // 2c. Floating AI & Dynamic Island Card
@@ -196,9 +273,11 @@ fun HomeScreen(
                 hasOverlayPermission = uiState.hasOverlayPermission,
                 floatingOverlayEnabled = uiState.settings.floatingOverlayEnabled,
                 floatingIslandMode = uiState.settings.floatingIslandMode,
+                orbVisualStyle = uiState.settings.orbVisualStyle,
                 onOpenOverlaySettings = viewModel::openOverlaySettings,
                 onToggleFloatingOverlay = viewModel::toggleFloatingOverlay,
-                onSelectIslandMode = viewModel::setFloatingIslandMode
+                onSelectIslandMode = viewModel::setFloatingIslandMode,
+                onSelectOrbStyle = viewModel::updateOrbVisualStyle
             )
         }
 
@@ -896,14 +975,17 @@ private fun FloatingAiOverlayCard(
     hasOverlayPermission: Boolean,
     floatingOverlayEnabled: Boolean,
     floatingIslandMode: Boolean,
+    orbVisualStyle: OrbVisualStyle,
     onOpenOverlaySettings: () -> Unit,
     onToggleFloatingOverlay: (Boolean) -> Unit,
-    onSelectIslandMode: (Boolean) -> Unit
+    onSelectIslandMode: (Boolean) -> Unit,
+    onSelectOrbStyle: (OrbVisualStyle) -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = MaterialTheme.shapes.medium
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.animateContentSize()
     ) {
         Column(
             modifier = Modifier
@@ -1021,6 +1103,29 @@ private fun FloatingAiOverlayCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
             )
+
+            Text(
+                text = "Orb Style",
+                style = MaterialTheme.typography.labelLarge
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OrbVisualStyle.entries.forEach { style ->
+                    val styleLabel = when (style) {
+                        OrbVisualStyle.NEON_NEBULA -> "Neon Nebula"
+                        OrbVisualStyle.CUTE_KAWAII -> "Cute Kawaii"
+                        OrbVisualStyle.EMERALD_WAVE -> "Emerald Wave"
+                        OrbVisualStyle.SOLAR_GOLD -> "Solar Gold"
+                    }
+                    FilterChip(
+                        selected = orbVisualStyle == style,
+                        onClick = { onSelectOrbStyle(style) },
+                        label = { Text(styleLabel) }
+                    )
+                }
+            }
 
             if (!hasOverlayPermission) {
                 Button(

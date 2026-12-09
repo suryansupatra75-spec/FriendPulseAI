@@ -190,6 +190,23 @@ enum class EmojiLevel(
 }
 
 /**
+ * Visual theme for the floating animated AI orb.
+ */
+enum class OrbVisualStyle(val label: String) {
+    NEON_NEBULA("Neon Nebula"),
+    CUTE_KAWAII("Cute Kawaii"),
+    EMERALD_WAVE("Emerald Wave"),
+    SOLAR_GOLD("Solar Gold");
+
+    companion object {
+        fun fromName(name: String?, fallback: OrbVisualStyle = NEON_NEBULA): OrbVisualStyle {
+            val cleaned = name?.trim().orEmpty()
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: fallback
+        }
+    }
+}
+
+/**
  * Supported AI backends, starting with the zero-cost offline fallback engine.
  */
 enum class AiProviderType(
@@ -390,7 +407,8 @@ data class AppSettings(
     val quickStatusMode: QuickStatusMode = QuickStatusMode.NONE,
     val quickStatusExpiresAtMs: Long = 0L,
     val replyLength: ReplyLength = ReplyLength.NORMAL,
-    val emojiLevel: EmojiLevel = EmojiLevel.LIGHT
+    val emojiLevel: EmojiLevel = EmojiLevel.LIGHT,
+    val orbVisualStyle: OrbVisualStyle = OrbVisualStyle.NEON_NEBULA
 ) {
     fun effectiveBaseUrl(): String = customBaseUrl.trim().ifEmpty { providerType.defaultBaseUrl }
 

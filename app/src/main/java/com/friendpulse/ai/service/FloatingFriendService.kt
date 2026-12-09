@@ -1,5 +1,6 @@
 package com.friendpulse.ai.service
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -29,6 +30,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -93,6 +95,11 @@ class FloatingFriendService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hideBubbleRunnable: Runnable? = null
+    private var bannerExpiryRunnable: Runnable? = null
+    private var islandMorphAnimator: ValueAnimator? = null
+    private var currentIslandWidthPx = 0
+    private var currentIslandHeightPx = 0
+    private var isIslandCompactActive = false
     private var speechBubbleAttached = false
     private var receiverRegistered = false
 
@@ -166,6 +173,7 @@ class FloatingFriendService : Service() {
 
         val settings = app.container.settingsStore.currentSettings()
         isIslandMode = settings.floatingIslandMode
+        collapsedOrbView.setOrbVisualStyle(settings.orbVisualStyle)
         if (!agentInitialized) {
             activeAgentId = settings.defaultAgentId.ifBlank { "agent_buddy" }
             agentInitialized = true
@@ -191,6 +199,10 @@ class FloatingFriendService : Service() {
             )
         }
         unregisterSystemEventReceiver()
+        islandMorphAnimator?.cancel()
+        islandMorphAnimator = null
+        bannerExpiryRunnable?.let { mainHandler.removeCallbacks(it) }
+        bannerExpiryRunnable = null
         hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
         hideBubbleRunnable = null
         transcriptJob?.cancel()
@@ -288,7 +300,9 @@ class FloatingFriendService : Service() {
     private fun positionForCollapsedMode() {
         val screenWidth = resources.displayMetrics.widthPixels
         if (isIslandMode) {
-            layoutParams.x = ((screenWidth - dp(ISLAND_WIDTH_DP)) / 2).coerceAtLeast(dp(8))
+            val pillWidth = currentIslandWidthPx.takeIf { it > 0 }
+                ?: dp(if (isIslandCompactActive) ISLAND_ACTIVE_WIDTH_DP else ISLAND_IDLE_WIDTH_DP)
+            layoutParams.x = ((screenWidth - pillWidth) / 2).coerceAtLeast(dp(8))
             layoutParams.y = dp(6)
         } else {
             layoutParams.x = (screenWidth - dp(ORB_SIZE_DP + 16)).coerceAtLeast(dp(8))
@@ -332,6 +346,7 @@ class FloatingFriendService : Service() {
         }
         serviceScope.launch {
             container.settingsStore.observeSettings().collectLatest { settings ->
+                collapsedOrbView.setOrbVisualStyle(settings.orbVisualStyle)
                 if (isIslandMode != settings.floatingIslandMode) {
                     isIslandMode = settings.floatingIslandMode
                     if (!hasUserDragged && !isExpanded) {
@@ -443,7 +458,24 @@ class FloatingFriendService : Service() {
         pillEmojiView.text = agent.emoji
 
         val activeBanner = currentBanner?.takeIf { it.expiresAtMs > System.currentTimeMillis() }
+        bannerExpiryRunnable?.let { mainHandler.removeCallbacks(it) }
+        bannerExpiryRunnable = null
+        if (activeBanner != null) {
+            val remainingMs = (activeBanner.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(120L)
+            val expiryTask = Runnable {
+                bannerExpiryRunnable = null
+                updateAgentAndStatusViews()
+            }
+            bannerExpiryRunnable = expiryTask
+            mainHandler.postDelayed(expiryTask, remainingMs)
+        }
+
         val media = currentMediaTrack
+        val isMediaPlaying = media?.isPlaying == true
+        val isEventActive = currentVoiceState != VoiceState.IDLE ||
+            activeBanner != null ||
+            isMediaPlaying ||
+            isContinuousVoiceActive
 
         val (pillText, dotColor) = when {
             currentVoiceState == VoiceState.LISTENING ->
@@ -454,7 +486,7 @@ class FloatingFriendService : Service() {
                 "🔊 Speaking..." to Color.parseColor("#38BDF8")
             activeBanner != null ->
                 "${activeBanner.emoji} ${activeBanner.text}" to activeBanner.accentColor
-            media != null -> {
+            media != null && isMediaPlaying -> {
                 val trackSummary = if (media.artist.isNotEmpty()) {
                     "🎵 ${media.title} • ${media.artist}"
                 } else {
@@ -470,13 +502,75 @@ class FloatingFriendService : Service() {
 
         pillStatusView.text = pillText
         pillDotView.background = roundedDrawable(fillColor = dotColor, cornerDp = 4f)
+        morphIslandSize(targetActive = isEventActive, animate = overlayAttached)
         collapsedOrbView.setOrbState(
             voiceState = currentVoiceState,
-            isMusicPlaying = media?.isPlaying == true,
+            isMusicPlaying = isMediaPlaying,
             agentEmoji = agent.emoji
         )
         agentSwitcherButton.text = "${agent.emoji} ${agent.name} ▾"
         updateSpeechBubble()
+    }
+
+    private fun morphIslandSize(targetActive: Boolean, animate: Boolean) {
+        val targetW = dp(if (targetActive) ISLAND_ACTIVE_WIDTH_DP else ISLAND_IDLE_WIDTH_DP)
+        val targetH = dp(if (targetActive) ISLAND_ACTIVE_HEIGHT_DP else ISLAND_IDLE_HEIGHT_DP)
+        val startW = currentIslandWidthPx.takeIf { it > 0 } ?: collapsedPillView.layoutParams.width.takeIf { it > 0 } ?: targetW
+        val startH = currentIslandHeightPx.takeIf { it > 0 } ?: collapsedPillView.layoutParams.height.takeIf { it > 0 } ?: targetH
+
+        isIslandCompactActive = targetActive
+        pillStatusView.visibility = if (targetActive) View.VISIBLE else View.GONE
+        collapsedPillView.gravity = if (targetActive) Gravity.CENTER_VERTICAL else Gravity.CENTER
+
+        if (startW == targetW && startH == targetH) {
+            currentIslandWidthPx = targetW
+            currentIslandHeightPx = targetH
+            return
+        }
+
+        islandMorphAnimator?.cancel()
+        islandMorphAnimator = null
+
+        if (!animate || !overlayAttached) {
+            applyIslandDimensions(targetW, targetH)
+            return
+        }
+
+        islandMorphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val w = (startW + (targetW - startW) * f).toInt()
+                val h = (startH + (targetH - startH) * f).toInt()
+                applyIslandDimensions(w, h)
+            }
+            start()
+        }
+    }
+
+    private fun applyIslandDimensions(widthPx: Int, heightPx: Int) {
+        currentIslandWidthPx = widthPx
+        currentIslandHeightPx = heightPx
+        val lp = collapsedPillView.layoutParams
+        if (lp.width != widthPx || lp.height != heightPx) {
+            lp.width = widthPx
+            lp.height = heightPx
+            collapsedPillView.layoutParams = lp
+            collapsedPillView.requestLayout()
+        }
+        if (isIslandMode && !isExpanded && overlayAttached) {
+            if (!hasUserDragged) {
+                val screenWidth = resources.displayMetrics.widthPixels
+                layoutParams.x = ((screenWidth - widthPx) / 2).coerceAtLeast(dp(8))
+            }
+            clampParamsToScreen()
+            try {
+                windowManager.updateViewLayout(rootFrame, layoutParams)
+            } catch (_: Throwable) {
+                // Safe no-op if detaching
+            }
+        }
     }
 
     private fun updateMusicMiniBar() {
@@ -546,8 +640,16 @@ class FloatingFriendService : Service() {
     private fun positionSpeechBubble() {
         val metrics = resources.displayMetrics
         val bubbleWidth = dp(250)
-        val anchorWidth = if (isIslandMode) dp(ISLAND_WIDTH_DP) else dp(ORB_SIZE_DP)
-        val anchorHeight = if (isIslandMode) dp(ISLAND_HEIGHT_DP) else dp(ORB_SIZE_DP)
+        val anchorWidth = if (isIslandMode) {
+            currentIslandWidthPx.takeIf { it > 0 } ?: dp(ISLAND_IDLE_WIDTH_DP)
+        } else {
+            dp(ORB_SIZE_DP)
+        }
+        val anchorHeight = if (isIslandMode) {
+            currentIslandHeightPx.takeIf { it > 0 } ?: dp(ISLAND_IDLE_HEIGHT_DP)
+        } else {
+            dp(ORB_SIZE_DP)
+        }
         val centeredX = layoutParams.x + (anchorWidth - bubbleWidth) / 2
         val maxX = (metrics.widthPixels - bubbleWidth - dp(8)).coerceAtLeast(dp(8))
         speechBubbleParams.x = centeredX.coerceIn(dp(8), maxX)
@@ -854,23 +956,25 @@ class FloatingFriendService : Service() {
     private fun buildOverlayViews() {
         rootFrame = FrameLayout(this)
 
-        // 1. Collapsed Dynamic Island Pill
+        // 1. Collapsed iPhone-style Morphing Dynamic Island Pill
+        currentIslandWidthPx = dp(ISLAND_IDLE_WIDTH_DP)
+        currentIslandHeightPx = dp(ISLAND_IDLE_HEIGHT_DP)
         collapsedPillView = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumWidth = dp(ISLAND_WIDTH_DP)
-            minimumHeight = dp(ISLAND_HEIGHT_DP)
+            gravity = Gravity.CENTER
+            minimumWidth = 0
+            minimumHeight = 0
             background = roundedDrawable(
-                fillColor = Color.parseColor("#0F172A"),
-                strokeColor = Color.parseColor("#334155"),
+                fillColor = Color.parseColor("#000000"),
+                strokeColor = Color.parseColor("#26FFFFFF"),
                 strokeDp = 1f,
-                cornerDp = 20f
+                cornerDp = 21f
             )
             elevation = dp(8).toFloat()
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(12), dp(4), dp(12), dp(4))
             layoutParams = FrameLayout.LayoutParams(
-                dp(ISLAND_WIDTH_DP),
-                dp(ISLAND_HEIGHT_DP)
+                currentIslandWidthPx,
+                currentIslandHeightPx
             )
         }
 
@@ -902,6 +1006,7 @@ class FloatingFriendService : Service() {
             setTypeface(typeface, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1475,8 +1580,10 @@ class FloatingFriendService : Service() {
         private const val CHANNEL_ID = "friendpulse_floating_assistant"
         private const val NOTIF_ID = 4201
 
-        private const val ISLAND_WIDTH_DP = 210
-        private const val ISLAND_HEIGHT_DP = 38
+        private const val ISLAND_IDLE_WIDTH_DP = 114
+        private const val ISLAND_IDLE_HEIGHT_DP = 30
+        private const val ISLAND_ACTIVE_WIDTH_DP = 268
+        private const val ISLAND_ACTIVE_HEIGHT_DP = 42
         private const val ORB_SIZE_DP = 60
         private const val EXPANDED_WIDTH_DP = 310
 
