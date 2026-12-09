@@ -81,7 +81,9 @@ fun ConversationsScreen(
         ThreadListContent(
             uiState = uiState,
             onOpenThread = viewModel::openThread,
-            onSeedDemo = viewModel::seedDemoChats
+            onSeedDemo = viewModel::seedDemoChats,
+            onGenerateCatchUp = viewModel::generateDailyCatchUp,
+            onDismissCatchUp = viewModel::dismissDailyCatchUp
         )
     } else {
         ThreadDetailContent(
@@ -90,12 +92,17 @@ fun ConversationsScreen(
             agents = uiState.agents,
             hasLiveReply = uiState.selectedThreadHasLiveReply,
             suggestions = uiState.selectedThreadSuggestions,
+            translatedMessages = uiState.translatedMessages,
             isGeneratingSuggestions = uiState.isGeneratingSuggestions,
             isBusy = uiState.isBusy,
             onBack = viewModel::closeThread,
             onUpdatePreferences = { style, agentId ->
                 viewModel.updateThreadPreferences(selectedThread.id, style, agentId)
             },
+            onUpdateContactMeta = { notes, isVip, isBlocked ->
+                viewModel.updateThreadContactMeta(selectedThread.id, notes, isVip, isBlocked)
+            },
+            onTranslateMessage = viewModel::translateMessage,
             onTalkToFriend = {
                 viewModel.openFriendChatWithThread(selectedThread.id, selectedThread.assignedAgentId)
             },
@@ -114,7 +121,9 @@ fun ConversationsScreen(
 private fun ThreadListContent(
     uiState: MainUiState,
     onOpenThread: (String) -> Unit,
-    onSeedDemo: () -> Unit
+    onSeedDemo: () -> Unit,
+    onGenerateCatchUp: () -> Unit,
+    onDismissCatchUp: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedAppFilter by remember { mutableStateOf<String?>(null) }
@@ -163,6 +172,63 @@ private fun ThreadListContent(
             if (uiState.threads.isEmpty()) {
                 TextButton(onClick = onSeedDemo) {
                     Text("Load Samples")
+                }
+            }
+        }
+
+        // Daily Catch-Up ("What Did I Miss?") button + inline digest card
+        FilledTonalButton(
+            onClick = onGenerateCatchUp,
+            enabled = !uiState.isGeneratingCatchUp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (uiState.isGeneratingCatchUp) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Summarizing today's chats...")
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Daily Catch-Up: What Did I Miss?")
+            }
+        }
+
+        val catchUpText = uiState.dailyCatchUpText
+        if (!catchUpText.isNullOrBlank()) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                ),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Daily Catch-Up Digest",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(onClick = onDismissCatchUp) {
+                            Text("Dismiss")
+                        }
+                    }
+                    Text(
+                        text = catchUpText,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
         }
@@ -363,6 +429,20 @@ private fun ThreadRowCard(
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
+                    if (thread.isVip) {
+                        SmallTagChip(
+                            text = "⭐ VIP",
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                    if (thread.isBlocked) {
+                        SmallTagChip(
+                            text = "🚫 Blocked",
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
                     if (thread.unreadCount > 0) {
                         SmallTagChip(
                             text = "${thread.unreadCount} new",
@@ -384,16 +464,22 @@ private fun ThreadDetailContent(
     agents: List<AiAgent>,
     hasLiveReply: Boolean,
     suggestions: com.friendpulse.ai.model.ReplySuggestions?,
+    translatedMessages: Map<Long, String>,
     isGeneratingSuggestions: Boolean,
     isBusy: Boolean,
     onBack: () -> Unit,
     onUpdatePreferences: (ReplyStyle?, String?) -> Unit,
+    onUpdateContactMeta: (String, Boolean, Boolean) -> Unit,
+    onTranslateMessage: (Long, String) -> Unit,
     onTalkToFriend: () -> Unit,
     onGenerateSuggestions: () -> Unit,
     onSendReply: (String) -> Unit
 ) {
     var showPreferences by remember(thread.id) { mutableStateOf(false) }
     var replyText by remember(thread.id) { mutableStateOf("") }
+    var contactNoteDraft by remember(thread.id, thread.contactNotes) {
+        mutableStateOf(thread.contactNotes)
+    }
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size) {
@@ -542,6 +628,44 @@ private fun ThreadDetailContent(
                                 )
                             }
                         }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = thread.isVip,
+                                onClick = {
+                                    onUpdateContactMeta(thread.contactNotes, !thread.isVip, thread.isBlocked)
+                                },
+                                label = { Text("⭐ VIP") }
+                            )
+                            FilterChip(
+                                selected = thread.isBlocked,
+                                onClick = {
+                                    onUpdateContactMeta(thread.contactNotes, thread.isVip, !thread.isBlocked)
+                                },
+                                label = { Text("🚫 Block Auto-Reply") }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = contactNoteDraft,
+                                onValueChange = { contactNoteDraft = it },
+                                label = { Text("Contact Memory Note") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    onUpdateContactMeta(contactNoteDraft, thread.isVip, thread.isBlocked)
+                                }
+                            ) {
+                                Text("Save Note")
+                            }
+                        }
                     }
                 }
                 HorizontalDivider()
@@ -574,7 +698,13 @@ private fun ThreadDetailContent(
                 }
             } else {
                 items(messages, key = { it.id }) { message ->
-                    ThreadMessageBubble(message = message)
+                    ThreadMessageBubble(
+                        message = message,
+                        translatedText = translatedMessages[message.id],
+                        onTranslate = if (message.isIncoming) {
+                            { onTranslateMessage(message.id, message.text) }
+                        } else null
+                    )
                 }
             }
         }
@@ -688,7 +818,11 @@ private fun ThreadDetailContent(
 }
 
 @Composable
-private fun ThreadMessageBubble(message: ChatMessage) {
+private fun ThreadMessageBubble(
+    message: ChatMessage,
+    translatedText: String? = null,
+    onTranslate: (() -> Unit)? = null
+) {
     val alignment = if (message.isIncoming) Alignment.Start else Alignment.End
     val containerColor = when {
         message.isIncoming -> MaterialTheme.colorScheme.surfaceContainerHigh
@@ -735,6 +869,13 @@ private fun ThreadMessageBubble(message: ChatMessage) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = textColor
                 )
+                if (!translatedText.isNullOrBlank()) {
+                    Text(
+                        text = "🌐 $translatedText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -749,6 +890,14 @@ private fun ThreadMessageBubble(message: ChatMessage) {
                             text = "· ${message.deliveryStatus}",
                             style = MaterialTheme.typography.labelSmall,
                             color = textColor.copy(alpha = 0.65f)
+                        )
+                    } else if (onTranslate != null && translatedText == null) {
+                        Text(
+                            text = "· 🌐 Translate",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(onClick = onTranslate)
                         )
                     }
                 }

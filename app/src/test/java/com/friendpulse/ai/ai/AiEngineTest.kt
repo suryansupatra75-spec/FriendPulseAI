@@ -4,8 +4,11 @@ import com.friendpulse.ai.model.AiAgent
 import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConversationThread
+import com.friendpulse.ai.model.EmojiLevel
 import com.friendpulse.ai.model.FriendChatEntry
+import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.model.ReplyLanguageMode
+import com.friendpulse.ai.model.ReplyLength
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
 import org.json.JSONObject
@@ -877,5 +880,56 @@ class AiEngineTest {
         assertTrue(reply.contains("Maya"))
         assertTrue(reply.contains("Where are you?"))
         assertTrue(reply.contains("On my way!"))
+    }
+
+    @Test
+    fun specialFeaturesAnalyzer_detectsOtpFollowUpAndTranslates() {
+        assertTrue(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("Your OTP is 482910 for login."))
+        assertTrue(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("Rs. 1,500 debited from account ending 4321"))
+        assertTrue(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("Your 2FA verification code is 991245"))
+        assertTrue(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("Bank login code: 654321"))
+        assertFalse(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("Hey where are you?"))
+        assertFalse(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("See you at 6"))
+
+        val hint1 = SpecialFeaturesAnalyzer.extractFollowUpHint("Can you call me tomorrow at 5?")
+        assertNotNull(hint1)
+        assertTrue(hint1!!.contains("call me tomorrow", ignoreCase = true))
+
+        val hint2 = SpecialFeaturesAnalyzer.extractFollowUpHint("kal milte hai shaam ko")
+        assertNotNull(hint2)
+        assertNull(SpecialFeaturesAnalyzer.extractFollowUpHint("Haha nice meme!"))
+
+        val gloss = SpecialFeaturesAnalyzer.offlineTranslateToEnglish("kya kar raha hai bhai")
+        assertTrue(gloss.contains("what are you doing", ignoreCase = true))
+    }
+
+    @Test
+    fun promptBuilder_includesContactNotesQuickStatusAndPersonalityDirectives() {
+        val settings = AppSettings(
+            userDisplayName = "Surya",
+            quickStatusMode = QuickStatusMode.DRIVING,
+            replyLength = ReplyLength.SHORT,
+            emojiLevel = EmojiLevel.NONE
+        )
+        val thread = ConversationThread(
+            id = "t_vip",
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            contactName = "Maya",
+            contactNotes = "College bestie, loves concise replies"
+        )
+
+        val systemPrompt = PromptBuilder.buildAutoReplySystemPrompt(
+            settings = settings,
+            agent = buddyAgent(),
+            effectiveStyle = ReplyStyle.FRIEND,
+            thread = thread,
+            incomingText = "Where are you?",
+            history = emptyList()
+        )
+        assertTrue(systemPrompt.contains("CONTACT MEMORY NOTES: College bestie, loves concise replies"))
+        assertTrue(systemPrompt.contains(QuickStatusMode.DRIVING.autoReplyNote))
+        assertTrue(systemPrompt.contains(ReplyLength.SHORT.directive))
+        assertTrue(systemPrompt.contains(EmojiLevel.NONE.directive))
     }
 }

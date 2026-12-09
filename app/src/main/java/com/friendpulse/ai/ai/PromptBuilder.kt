@@ -5,6 +5,7 @@ import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.FriendChatEntry
+import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.model.ReplyLanguageMode
 import com.friendpulse.ai.model.ReplyStyle
 import java.util.Locale
@@ -217,6 +218,18 @@ object PromptBuilder {
                 appendLine("About $displayName's natural texting vibe: $userNotes")
             }
             appendLine("Conversation target: ${thread.contactName} on ${thread.appName} ($chatKind).")
+            val contactNotes = thread.contactNotes.trim()
+            if (contactNotes.isNotEmpty()) {
+                appendLine("CONTACT MEMORY NOTES: $contactNotes")
+            }
+            if (settings.quickStatusMode != QuickStatusMode.NONE) {
+                appendLine(
+                    "CURRENT USER STATUS (${settings.quickStatusMode.emoji} ${settings.quickStatusMode.label}): " +
+                        settings.quickStatusMode.autoReplyNote
+                )
+            }
+            appendLine("Reply length preference (${settings.replyLength.label}): ${settings.replyLength.directive}")
+            appendLine("Emoji usage preference (${settings.emojiLevel.label}): ${settings.emojiLevel.directive}")
             appendLine("Detected incoming intent: $detectedIntent.")
             appendLine()
             appendLine(buildLanguageInstruction(settings.replyLanguageMode, detectedLang))

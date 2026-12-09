@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -46,6 +47,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -61,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,7 +77,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.friendpulse.ai.model.ConnectedApp
+import com.friendpulse.ai.model.FollowUpReminder
 import com.friendpulse.ai.model.PendingDraft
+import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.ui.AppTab
 import com.friendpulse.ai.ui.MainUiState
 import com.friendpulse.ai.ui.MainViewModel
@@ -195,6 +200,25 @@ fun HomeScreen(
                 onToggleFloatingOverlay = viewModel::toggleFloatingOverlay,
                 onSelectIslandMode = viewModel::setFloatingIslandMode
             )
+        }
+
+        // 2d. Quick Status Modes
+        item {
+            QuickStatusModesCard(
+                activeMode = uiState.settings.quickStatusMode,
+                onSelectStatus = viewModel::setQuickStatusMode
+            )
+        }
+
+        // 2e. Follow-Up Reminders
+        if (uiState.followUps.isNotEmpty()) {
+            item {
+                FollowUpRemindersCard(
+                    followUps = uiState.followUps,
+                    onMarkDone = viewModel::markFollowUpDone,
+                    onDelete = viewModel::deleteFollowUp
+                )
+            }
         }
 
         // 3. Pending Reply Approvals
@@ -1008,6 +1032,141 @@ private fun FloatingAiOverlayCard(
             } else {
                 TextButton(onClick = onOpenOverlaySettings) {
                     Text("Overlay Permission Settings")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun QuickStatusModesCard(
+    activeMode: QuickStatusMode,
+    onSelectStatus: (QuickStatusMode, Int) -> Unit
+) {
+    var selectedDurationMin by remember { mutableIntStateOf(60) }
+    val durations = listOf(
+        30 to "30m",
+        60 to "1h",
+        120 to "2h",
+        0 to "Until Off"
+    )
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Quick Status Modes",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                durations.forEach { (mins, label) ->
+                    FilterChip(
+                        selected = selectedDurationMin == mins,
+                        onClick = {
+                            selectedDurationMin = mins
+                            if (activeMode != QuickStatusMode.NONE) {
+                                onSelectStatus(activeMode, mins)
+                            }
+                        },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QuickStatusMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = activeMode == mode,
+                        onClick = {
+                            onSelectStatus(mode, if (mode == QuickStatusMode.NONE) 0 else selectedDurationMin)
+                        },
+                        label = { Text("${mode.emoji} ${mode.label}") }
+                    )
+                }
+            }
+
+            if (activeMode != QuickStatusMode.NONE && activeMode.autoReplyNote.isNotBlank()) {
+                Text(
+                    text = activeMode.autoReplyNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowUpRemindersCard(
+    followUps: List<FollowUpReminder>,
+    onMarkDone: (Long, Boolean) -> Unit,
+    onDelete: (Long) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Follow-Up Reminders (${followUps.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+
+            followUps.forEach { reminder ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Checkbox(
+                        checked = reminder.completed,
+                        onCheckedChange = { checked -> onMarkDone(reminder.id, checked) }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = reminder.summary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "${reminder.contactName} · ${reminder.appName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    androidx.compose.material3.IconButton(
+                        onClick = { onDelete(reminder.id) }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "Delete reminder",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

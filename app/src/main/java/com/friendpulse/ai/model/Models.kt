@@ -87,6 +87,109 @@ enum class ReplyLanguageMode(
 }
 
 /**
+ * 1-tap user availability status modes that shape AI auto-replies until expired or turned off.
+ */
+enum class QuickStatusMode(
+    val label: String,
+    val emoji: String,
+    val autoReplyNote: String
+) {
+    NONE(
+        label = "Normal",
+        emoji = "✨",
+        autoReplyNote = ""
+    ),
+    DRIVING(
+        label = "Driving",
+        emoji = "🚗",
+        autoReplyNote = "User is currently driving and cannot text safely. Reply briefly letting the sender know you will get back once parked."
+    ),
+    STUDYING(
+        label = "Studying",
+        emoji = "📚",
+        autoReplyNote = "User is studying right now. Reply politely and concisely that you will follow up after the study session."
+    ),
+    SLEEPING(
+        label = "Sleeping",
+        emoji = "😴",
+        autoReplyNote = "User is currently asleep or resting. Let the sender know kindly that you will reply once awake."
+    ),
+    GAMING(
+        label = "Gaming",
+        emoji = "🎮",
+        autoReplyNote = "User is currently in a game. Keep the reply short and friendly, saying you will text back right after the match."
+    ),
+    MEETING(
+        label = "In a Meeting",
+        emoji = "💼",
+        autoReplyNote = "User is currently in a meeting. Reply courteously and briefly that you will follow up as soon as the meeting wraps up."
+    );
+
+    companion object {
+        fun fromName(name: String?, fallback: QuickStatusMode = NONE): QuickStatusMode {
+            val cleaned = name?.trim().orEmpty()
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: fallback
+        }
+    }
+}
+
+/**
+ * Target verbosity for generated replies.
+ */
+enum class ReplyLength(
+    val label: String,
+    val directive: String
+) {
+    SHORT(
+        label = "Short",
+        directive = "Keep the reply ultra-brief: 1 short sentence or a few natural words."
+    ),
+    NORMAL(
+        label = "Balanced",
+        directive = "Keep the reply natural and conversational in 1 to 2 sentences."
+    ),
+    DETAILED(
+        label = "Detailed",
+        directive = "Write a slightly fuller, thoughtful reply (2 to 4 natural sentences) addressing every point."
+    );
+
+    companion object {
+        fun fromName(name: String?, fallback: ReplyLength = NORMAL): ReplyLength {
+            val cleaned = name?.trim().orEmpty()
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: fallback
+        }
+    }
+}
+
+/**
+ * Emoji usage preference for generated replies.
+ */
+enum class EmojiLevel(
+    val label: String,
+    val directive: String
+) {
+    NONE(
+        label = "None",
+        directive = "Do NOT include any emojis in the reply."
+    ),
+    LIGHT(
+        label = "Light",
+        directive = "Use at most 0 or 1 subtle emoji where natural."
+    ),
+    EXPRESSIVE(
+        label = "Expressive",
+        directive = "Use 1 to 3 warm, expressive emojis naturally."
+    );
+
+    companion object {
+        fun fromName(name: String?, fallback: EmojiLevel = LIGHT): EmojiLevel {
+            val cleaned = name?.trim().orEmpty()
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: fallback
+        }
+    }
+}
+
+/**
  * Supported AI backends, starting with the zero-cost offline fallback engine.
  */
 enum class AiProviderType(
@@ -183,7 +286,10 @@ data class ConversationThread(
     val lastTimestamp: Long = System.currentTimeMillis(),
     val unreadCount: Int = 0,
     val preferredStyle: ReplyStyle? = null,
-    val assignedAgentId: String? = null
+    val assignedAgentId: String? = null,
+    val contactNotes: String = "",
+    val isVip: Boolean = false,
+    val isBlocked: Boolean = false
 )
 
 /**
@@ -276,12 +382,44 @@ data class AppSettings(
     val elevenLabsEnabled: Boolean = false,
     val elevenLabsApiKey: String = "",
     val elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM",
-    val elevenLabsModelId: String = "eleven_multilingual_v2"
+    val elevenLabsModelId: String = "eleven_multilingual_v2",
+    val vipOnlyMode: Boolean = false,
+    val blockedContactsCsv: String = "",
+    val otpShieldEnabled: Boolean = true,
+    val batchDelaySeconds: Int = 3,
+    val quickStatusMode: QuickStatusMode = QuickStatusMode.NONE,
+    val quickStatusExpiresAtMs: Long = 0L,
+    val replyLength: ReplyLength = ReplyLength.NORMAL,
+    val emojiLevel: EmojiLevel = EmojiLevel.LIGHT
 ) {
     fun effectiveBaseUrl(): String = customBaseUrl.trim().ifEmpty { providerType.defaultBaseUrl }
 
     fun effectiveModelName(): String = modelName.trim().ifEmpty { providerType.defaultModel }
 }
+
+/**
+ * Smart follow-up reminder extracted from incoming messages.
+ */
+data class FollowUpReminder(
+    val id: Long = 0L,
+    val threadId: String,
+    val contactName: String,
+    val appName: String,
+    val summary: String,
+    val sourceText: String,
+    val completed: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * User-defined spoken macro phrase triggering one or more FriendPulse actions.
+ */
+data class VoiceMacro(
+    val id: String,
+    val triggerPhrase: String,
+    val title: String,
+    val actionsCsv: String
+)
 
 /**
  * Curated ElevenLabs female voice preset for live voice calls and read-aloud replies.

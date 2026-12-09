@@ -21,6 +21,7 @@ import com.friendpulse.ai.ai.FloatingCommandIntent
 import com.friendpulse.ai.ai.FreeNewsFetcher
 import com.friendpulse.ai.ai.ScreenActionParser
 import com.friendpulse.ai.ai.ScreenCommand
+import com.friendpulse.ai.ai.SpecialFeaturesAnalyzer
 import com.friendpulse.ai.data.ConnectedAppsCatalog
 import com.friendpulse.ai.data.ConversationRepository
 import com.friendpulse.ai.data.DatabaseHelper
@@ -30,10 +31,13 @@ import com.friendpulse.ai.model.AiProviderType
 import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConversationThread
+import com.friendpulse.ai.model.FollowUpReminder
 import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.PendingDraft
+import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
+import com.friendpulse.ai.model.VoiceMacro
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +47,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -67,6 +72,8 @@ class AutoReplyOrchestrator(
     )
 
     private val callTaskCounter = AtomicLong(0L)
+    private val batchTokenCounter = AtomicLong(0L)
+    private val latestThreadBatchTokens = ConcurrentHashMap<String, Long>()
     private val _callTasks = MutableStateFlow<List<CallTaskStatus>>(emptyList())
     val callTasks: StateFlow<List<CallTaskStatus>> = _callTasks.asStateFlow()
 
@@ -122,13 +129,56 @@ class AutoReplyOrchestrator(
             )
         }
 
-        val settings = settingsStore.currentSettings()
+        val settings = resolveActiveSettings(settingsStore.currentSettings())
+        if (settings.otpShieldEnabled && SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage(cleanText)) {
+            return AutoReplyResult(
+                threadId = threadId,
+                storedMessage = storedMessage,
+                actionTaken = ACTION_SKIPPED_OTP_SHIELD,
+                note = "Protected by OTP/Bank Shield (no auto-reply or draft created)."
+            )
+        }
+
+        val followUpHint = SpecialFeaturesAnalyzer.extractFollowUpHint(cleanText)
+        if (followUpHint != null) {
+            repository.insertFollowUp(
+                FollowUpReminder(
+                    threadId = threadId,
+                    contactName = cleanContact,
+                    appName = appName,
+                    summary = followUpHint,
+                    sourceText = cleanText.take(240),
+                    completed = false,
+                    createdAt = timestamp
+                )
+            )
+        }
+
         if (!settings.masterAutoReplyEnabled) {
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
                 actionTaken = ACTION_SAVED_MASTER_OFF,
                 note = "Saved to past conversations (Auto-Reply master switch is OFF)."
+            )
+        }
+
+        val existingThread = repository.getThread(threadId)
+        if (existingThread?.isBlocked == true || isContactBlocked(cleanContact, settings.blockedContactsCsv)) {
+            return AutoReplyResult(
+                threadId = threadId,
+                storedMessage = storedMessage,
+                actionTaken = ACTION_SKIPPED_BLOCKED,
+                note = "Skipped auto-reply ($cleanContact is blocked)."
+            )
+        }
+
+        if (settings.vipOnlyMode && existingThread?.isVip != true) {
+            return AutoReplyResult(
+                threadId = threadId,
+                storedMessage = storedMessage,
+                actionTaken = ACTION_SKIPPED_NOT_VIP,
+                note = "Saved to history (VIP-Only Mode is active)."
             )
         }
 
@@ -160,6 +210,20 @@ class AutoReplyOrchestrator(
                 actionTaken = ACTION_SKIPPED_COOLDOWN,
                 note = "Skipped stale notification predating last auto-reply."
             )
+        }
+
+        if (settings.batchDelaySeconds > 0) {
+            val myToken = batchTokenCounter.incrementAndGet()
+            latestThreadBatchTokens[threadId] = myToken
+            delay(settings.batchDelaySeconds * 1000L)
+            if (latestThreadBatchTokens[threadId] != myToken) {
+                return AutoReplyResult(
+                    threadId = threadId,
+                    storedMessage = storedMessage,
+                    actionTaken = ACTION_BATCHED_MERGED,
+                    note = "Merged into newer incoming message from $cleanContact."
+                )
+            }
         }
 
         val prepared = prepareReplySuggestions(
@@ -268,7 +332,7 @@ class AutoReplyOrchestrator(
             timestamp = now
         )
 
-        val settings = settingsStore.currentSettings()
+        val settings = resolveActiveSettings(settingsStore.currentSettings())
         val prepared = prepareReplySuggestions(
             settings = settings,
             threadId = threadId,
@@ -442,7 +506,7 @@ class AutoReplyOrchestrator(
                     "${index + 1}. ${headline.title.trim()}$sourceTag"
                 }.joinToString("\n")
 
-                val settings = settingsStore.currentSettings()
+                val settings = resolveActiveSettings(settingsStore.currentSettings())
                 val hasCloudProvider = settings.providerType != AiProviderType.OFFLINE_FRIEND &&
                     (!settings.providerType.requiresKey || settings.apiKey.isNotBlank())
 
@@ -479,7 +543,7 @@ class AutoReplyOrchestrator(
         spokenCallMode: Boolean = false
     ): FriendChatEntry {
         val cleanText = userText.trim()
-        val settings = settingsStore.currentSettings()
+        val settings = resolveActiveSettings(settingsStore.currentSettings())
         val agents = repository.getAllAgents()
         val agent = agents.firstOrNull { it.id == agentId }
             ?: agents.firstOrNull { it.id == settings.defaultAgentId }
@@ -501,68 +565,83 @@ class AutoReplyOrchestrator(
             )
         )
 
-        val replyText = when (DirectReplyParser.detectIntent(cleanText)) {
-            FloatingCommandIntent.DIRECT_REPLY -> {
-                val parsed = DirectReplyParser.parseDirectReply(cleanText)
-                if (parsed != null) {
-                    val taskId = recordCallTask("Reply to ${parsed.contactQuery}", "RUNNING")
-                    val resultMsg = executeDirectReplyCommand(
-                        context = context,
-                        settings = settings,
-                        contactQuery = parsed.contactQuery,
-                        appHint = parsed.appHint,
-                        messageText = parsed.messageText
-                    )
-                    val finalStatus = when {
-                        resultMsg.startsWith("Sent live") -> "DONE"
-                        resultMsg.startsWith("Saved reply") -> "SAVED"
-                        else -> "INFO"
+        val matchedMacro = findMatchingVoiceMacro(cleanText)
+        val replyText = if (matchedMacro != null) {
+            val taskId = recordCallTask("Macro: ${matchedMacro.title}", "RUNNING")
+            val macroResult = executeVoiceMacro(matchedMacro)
+            updateCallTaskStatus(taskId, "DONE")
+            _islandStatus.value = "Ran ${matchedMacro.title}"
+            macroResult
+        } else if (isDailyCatchUpQuery(cleanText)) {
+            val taskId = recordCallTask("Daily Catch-Up", "RUNNING")
+            val catchUp = buildDailyCatchUpDigest()
+            updateCallTaskStatus(taskId, "DONE")
+            _islandStatus.value = "Built daily catch-up"
+            catchUp
+        } else {
+            when (DirectReplyParser.detectIntent(cleanText)) {
+                FloatingCommandIntent.DIRECT_REPLY -> {
+                    val parsed = DirectReplyParser.parseDirectReply(cleanText)
+                    if (parsed != null) {
+                        val taskId = recordCallTask("Reply to ${parsed.contactQuery}", "RUNNING")
+                        val resultMsg = executeDirectReplyCommand(
+                            context = context,
+                            settings = settings,
+                            contactQuery = parsed.contactQuery,
+                            appHint = parsed.appHint,
+                            messageText = parsed.messageText
+                        )
+                        val finalStatus = when {
+                            resultMsg.startsWith("Sent live") -> "DONE"
+                            resultMsg.startsWith("Saved reply") -> "SAVED"
+                            else -> "INFO"
+                        }
+                        updateCallTaskStatus(taskId, finalStatus)
+                        resultMsg
+                    } else {
+                        generateNormalFriendReply(
+                            settings = settings,
+                            agent = agent,
+                            userText = cleanText,
+                            priorHistory = priorFriendHistory,
+                            referencedThreadId = cleanRefId,
+                            spokenCallMode = spokenCallMode
+                        )
                     }
-                    updateCallTaskStatus(taskId, finalStatus)
-                    resultMsg
-                } else {
-                    generateNormalFriendReply(
-                        settings = settings,
-                        agent = agent,
-                        userText = cleanText,
-                        priorHistory = priorFriendHistory,
-                        referencedThreadId = cleanRefId,
-                        spokenCallMode = spokenCallMode
-                    )
                 }
-            }
 
-            FloatingCommandIntent.NEWS_REQUEST -> {
-                val topic = DirectReplyParser.extractNewsTopic(cleanText)
-                val taskTitle = if (topic != null) "News: $topic" else "Fetch Latest News"
-                val taskId = recordCallTask(taskTitle, "RUNNING")
-                _islandStatus.value = "Checked news"
-                val summary = fetchNewsFriendSummary(topic)
-                updateCallTaskStatus(taskId, "DONE")
-                summary
-            }
+                FloatingCommandIntent.NEWS_REQUEST -> {
+                    val topic = DirectReplyParser.extractNewsTopic(cleanText)
+                    val taskTitle = if (topic != null) "News: $topic" else "Fetch Latest News"
+                    val taskId = recordCallTask(taskTitle, "RUNNING")
+                    _islandStatus.value = "Checked news"
+                    val summary = fetchNewsFriendSummary(topic)
+                    updateCallTaskStatus(taskId, "DONE")
+                    summary
+                }
 
-            FloatingCommandIntent.REPORT_REQUEST -> {
-                val taskId = recordCallTask("AI Reply Report", "RUNNING")
-                _islandStatus.value = "Built reply report"
-                val report = buildReplyReportSummary()
-                updateCallTaskStatus(taskId, "DONE")
-                report
-            }
+                FloatingCommandIntent.REPORT_REQUEST -> {
+                    val taskId = recordCallTask("AI Reply Report", "RUNNING")
+                    _islandStatus.value = "Built reply report"
+                    val report = buildReplyReportSummary()
+                    updateCallTaskStatus(taskId, "DONE")
+                    report
+                }
 
-            FloatingCommandIntent.NORMAL_CHAT -> {
-                val screenCmd = ScreenActionParser.parse(cleanText)
-                if (screenCmd != null) {
-                    executeScreenCommand(context, screenCmd)
-                } else {
-                    generateNormalFriendReply(
-                        settings = settings,
-                        agent = agent,
-                        userText = cleanText,
-                        priorHistory = priorFriendHistory,
-                        referencedThreadId = cleanRefId,
-                        spokenCallMode = spokenCallMode
-                    )
+                FloatingCommandIntent.NORMAL_CHAT -> {
+                    val screenCmd = ScreenActionParser.parse(cleanText)
+                    if (screenCmd != null) {
+                        executeScreenCommand(context, screenCmd)
+                    } else {
+                        generateNormalFriendReply(
+                            settings = settings,
+                            agent = agent,
+                            userText = cleanText,
+                            priorHistory = priorFriendHistory,
+                            referencedThreadId = cleanRefId,
+                            spokenCallMode = spokenCallMode
+                        )
+                    }
                 }
             }
         }
@@ -610,7 +689,7 @@ class AutoReplyOrchestrator(
 
         val sentLive = RemoteInputCache.sendReply(context, threadId, cleanText)
         val now = System.currentTimeMillis()
-        val settings = settingsStore.currentSettings()
+        val settings = resolveActiveSettings(settingsStore.currentSettings())
         val deliveryStatus = if (sentLive) STATUS_SENT else STATUS_LOGGED_LOCAL
 
         val message = ChatMessage(
@@ -1008,7 +1087,10 @@ class AutoReplyOrchestrator(
             lastTimestamp = timestamp,
             unreadCount = 1,
             preferredStyle = existingThread?.preferredStyle,
-            assignedAgentId = existingThread?.assignedAgentId
+            assignedAgentId = existingThread?.assignedAgentId,
+            contactNotes = existingThread?.contactNotes.orEmpty(),
+            isVip = existingThread?.isVip == true,
+            isBlocked = existingThread?.isBlocked == true
         )
         val rowId = repository.insertMessageAndUpdateThread(threadToSave, message)
         return message.copy(id = rowId)
@@ -1154,6 +1236,120 @@ class AutoReplyOrchestrator(
         return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
+    suspend fun buildDailyCatchUpDigest(): String {
+        val settings = resolveActiveSettings(settingsStore.currentSettings())
+        val startOfDayMs = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val todayThreads = repository.getAllThreads()
+            .filter { it.lastTimestamp >= startOfDayMs || it.unreadCount > 0 }
+            .take(12)
+        val openFollowUps = repository.getFollowUps(includeCompleted = false).take(10)
+
+        if (todayThreads.isEmpty() && openFollowUps.isEmpty()) {
+            return "All caught up! No new messages or open follow-ups today."
+        }
+
+        val rawDigest = buildString {
+            if (todayThreads.isNotEmpty()) {
+                appendLine("Today's Active Chats:")
+                for (thread in todayThreads) {
+                    val vipTag = if (thread.isVip) " [VIP]" else ""
+                    val unreadTag = if (thread.unreadCount > 0) " (${thread.unreadCount} unread)" else ""
+                    val preview = thread.lastMessagePreview.trim().replace('\n', ' ').take(100)
+                    appendLine("- [${thread.appName}] ${thread.contactName}$vipTag$unreadTag: $preview")
+                }
+            }
+            if (openFollowUps.isNotEmpty()) {
+                if (isNotEmpty()) appendLine()
+                appendLine("Open Follow-Up Reminders:")
+                for (item in openFollowUps) {
+                    appendLine("- ${item.contactName} (${item.appName}): ${item.summary}")
+                }
+            }
+        }.trim()
+
+        return aiClient.summarizeDailyCatchUp(settings, rawDigest)
+    }
+
+    private fun resolveActiveSettings(settings: AppSettings): AppSettings {
+        val now = System.currentTimeMillis()
+        if (settings.quickStatusMode != QuickStatusMode.NONE &&
+            settings.quickStatusExpiresAtMs in 1L..now
+        ) {
+            return settingsStore.updateSettings {
+                it.copy(
+                    quickStatusMode = QuickStatusMode.NONE,
+                    quickStatusExpiresAtMs = 0L
+                )
+            }
+        }
+        return settings
+    }
+
+    private fun isContactBlocked(contactName: String, blockedContactsCsv: String): Boolean {
+        if (blockedContactsCsv.isBlank()) return false
+        val cleanContact = contactName.trim()
+        if (cleanContact.isEmpty()) return false
+        return blockedContactsCsv.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .any { blocked ->
+                cleanContact.equals(blocked, ignoreCase = true) ||
+                    cleanContact.contains(blocked, ignoreCase = true)
+            }
+    }
+
+    private fun findMatchingVoiceMacro(userText: String): VoiceMacro? {
+        val clean = userText.trim()
+        if (clean.isEmpty()) return null
+        val macros = repository.getVoiceMacros()
+        return macros.firstOrNull { macro ->
+            val phrase = macro.triggerPhrase.trim()
+            phrase.isNotEmpty() && (
+                clean.equals(phrase, ignoreCase = true) ||
+                    clean.contains(phrase, ignoreCase = true)
+                )
+        }
+    }
+
+    private suspend fun executeVoiceMacro(macro: VoiceMacro): String {
+        val actions = macro.actionsCsv.split(',')
+            .map { it.trim().uppercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        if (actions.isEmpty()) {
+            return "Voice macro \"${macro.title}\" has no actions configured."
+        }
+
+        val sections = mutableListOf<String>()
+        for (action in actions) {
+            when (action) {
+                "CATCH_UP" -> sections.add(buildDailyCatchUpDigest())
+                "NEWS" -> sections.add(fetchNewsFriendSummary(null))
+                "REPORT" -> sections.add(buildReplyReportSummary())
+            }
+        }
+        return if (sections.isEmpty()) {
+            "Voice macro \"${macro.title}\" ran, but had no supported actions."
+        } else {
+            "⚡ ${macro.title}\n\n${sections.joinToString("\n\n")}"
+        }
+    }
+
+    private fun isDailyCatchUpQuery(text: String): Boolean {
+        val lower = text.trim().lowercase(Locale.ROOT)
+        return lower.contains("daily catch up") ||
+            lower.contains("daily catch-up") ||
+            lower.contains("what did i miss") ||
+            lower.contains("catch me up")
+    }
+
     private fun draftNotificationId(threadId: String): Int =
         (threadId.hashCode() and 0x7FFFFFFF).coerceAtLeast(1001)
 
@@ -1163,9 +1359,13 @@ class AutoReplyOrchestrator(
 
         const val ACTION_APP_DISABLED = "APP_DISABLED"
         const val ACTION_SAVED_MASTER_OFF = "SAVED_MASTER_OFF"
+        const val ACTION_SKIPPED_OTP_SHIELD = "SKIPPED_OTP_SHIELD"
+        const val ACTION_SKIPPED_BLOCKED = "SKIPPED_BLOCKED"
+        const val ACTION_SKIPPED_NOT_VIP = "SKIPPED_NOT_VIP"
         const val ACTION_SKIPPED_GROUP = "SKIPPED_GROUP"
         const val ACTION_SKIPPED_QUIET_HOURS = "SKIPPED_QUIET_HOURS"
         const val ACTION_SKIPPED_COOLDOWN = "SKIPPED_COOLDOWN"
+        const val ACTION_BATCHED_MERGED = "BATCHED_MERGED"
         const val ACTION_AUTO_SENT = "AUTO_SENT"
         const val ACTION_SIMULATED_AUTO_SENT = "SIMULATED_AUTO_SENT"
         const val ACTION_DRAFT_CREATED = "DRAFT_CREATED"

@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.friendpulse.ai.model.AiAgent
 import com.friendpulse.ai.model.ConnectedApp
 import com.friendpulse.ai.model.ReplyStyle
+import com.friendpulse.ai.model.VoiceMacro
 
 /**
  * Local SQLite schema and initial seed data for FriendPulse AI.
@@ -31,10 +32,19 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
         createTables(db)
         createIndexes(db)
         seedBuiltInData(db)
+        seedDefaultVoiceMacros(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Version 1 initial schema; preserve user data across upgrades.
+        if (oldVersion < 2) {
+            addColumnIfMissing(db, TABLE_THREADS, COL_CONTACT_NOTES, "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, TABLE_THREADS, COL_IS_VIP, "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, TABLE_THREADS, COL_IS_BLOCKED, "INTEGER NOT NULL DEFAULT 0")
+            createTables(db)
+            createIndexes(db)
+            seedBuiltInData(db)
+            seedDefaultVoiceMacros(db)
+        }
     }
 
     /**
@@ -47,6 +57,26 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+    }
+
+    private fun addColumnIfMissing(
+        db: SQLiteDatabase,
+        tableName: String,
+        columnName: String,
+        columnDef: String
+    ) {
+        val existingColumns = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info($tableName)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) {
+                    existingColumns.add(cursor.getString(nameIdx).lowercase())
+                }
+            }
+        }
+        if (!existingColumns.contains(columnName.lowercase())) {
+            db.execSQL("ALTER TABLE $tableName ADD COLUMN $columnName $columnDef")
         }
     }
 
@@ -63,7 +93,10 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
                 $COL_LAST_TIMESTAMP INTEGER NOT NULL DEFAULT 0,
                 $COL_UNREAD_COUNT INTEGER NOT NULL DEFAULT 0,
                 $COL_PREFERRED_STYLE TEXT,
-                $COL_ASSIGNED_AGENT_ID TEXT
+                $COL_ASSIGNED_AGENT_ID TEXT,
+                $COL_CONTACT_NOTES TEXT NOT NULL DEFAULT '',
+                $COL_IS_VIP INTEGER NOT NULL DEFAULT 0,
+                $COL_IS_BLOCKED INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -155,6 +188,32 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent()
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_FOLLOW_UPS (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_THREAD_ID TEXT NOT NULL,
+                $COL_CONTACT_NAME TEXT NOT NULL,
+                $COL_APP_NAME TEXT NOT NULL,
+                $COL_SUMMARY TEXT NOT NULL,
+                $COL_SOURCE_TEXT TEXT NOT NULL,
+                $COL_COMPLETED INTEGER NOT NULL DEFAULT 0,
+                $COL_CREATED_AT INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_VOICE_MACROS (
+                $COL_ID TEXT PRIMARY KEY,
+                $COL_TRIGGER_PHRASE TEXT NOT NULL,
+                $COL_TITLE TEXT NOT NULL,
+                $COL_ACTIONS_CSV TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createIndexes(db: SQLiteDatabase) {
@@ -179,6 +238,9 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_friend_chats_thread ON $TABLE_FRIEND_CHATS($COL_REFERENCED_THREAD_ID)"
         )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_follow_ups_completed_ts ON $TABLE_FOLLOW_UPS($COL_COMPLETED, $COL_CREATED_AT DESC)"
+        )
     }
 
     private fun seedBuiltInData(db: SQLiteDatabase) {
@@ -201,9 +263,20 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    private fun seedDefaultVoiceMacros(db: SQLiteDatabase) {
+        for (macro in builtInVoiceMacros()) {
+            db.insertWithOnConflict(
+                TABLE_VOICE_MACROS,
+                null,
+                voiceMacroToContentValues(macro),
+                SQLiteDatabase.CONFLICT_IGNORE
+            )
+        }
+    }
+
     companion object {
         const val DATABASE_NAME = "friendpulse.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 2
 
         const val TABLE_THREADS = "threads"
         const val TABLE_MESSAGES = "messages"
@@ -211,6 +284,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val TABLE_PENDING_DRAFTS = "pending_drafts"
         const val TABLE_FRIEND_CHATS = "friend_chats"
         const val TABLE_CONNECTED_APPS = "connected_apps"
+        const val TABLE_FOLLOW_UPS = "follow_ups"
+        const val TABLE_VOICE_MACROS = "voice_macros"
 
         const val COL_ID = "id"
         const val COL_PACKAGE_NAME = "package_name"
@@ -222,6 +297,9 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val COL_UNREAD_COUNT = "unread_count"
         const val COL_PREFERRED_STYLE = "preferred_style"
         const val COL_ASSIGNED_AGENT_ID = "assigned_agent_id"
+        const val COL_CONTACT_NOTES = "contact_notes"
+        const val COL_IS_VIP = "is_vip"
+        const val COL_IS_BLOCKED = "is_blocked"
 
         const val COL_THREAD_ID = "thread_id"
         const val COL_SENDER_NAME = "sender_name"
@@ -261,6 +339,29 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val COL_DISPLAY_NAME = "display_name"
         const val COL_CATEGORY = "category"
         const val COL_IS_CUSTOM = "is_custom"
+
+        const val COL_SUMMARY = "summary"
+        const val COL_SOURCE_TEXT = "source_text"
+        const val COL_COMPLETED = "completed"
+
+        const val COL_TRIGGER_PHRASE = "trigger_phrase"
+        const val COL_TITLE = "title"
+        const val COL_ACTIONS_CSV = "actions_csv"
+
+        fun builtInVoiceMacros(): List<VoiceMacro> = listOf(
+            VoiceMacro(
+                id = "macro_morning",
+                triggerPhrase = "morning routine",
+                title = "Morning Routine",
+                actionsCsv = "CATCH_UP,NEWS,REPORT"
+            ),
+            VoiceMacro(
+                id = "macro_night",
+                triggerPhrase = "night check",
+                title = "Night Check",
+                actionsCsv = "CATCH_UP,REPORT"
+            )
+        )
 
         fun builtInAgents(): List<AiAgent> = listOf(
             AiAgent(
@@ -341,6 +442,14 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
                 put(COL_CATEGORY, app.category)
                 put(COL_ENABLED, if (app.enabled) 1 else 0)
                 put(COL_IS_CUSTOM, if (app.isCustom) 1 else 0)
+            }
+
+        internal fun voiceMacroToContentValues(macro: VoiceMacro): ContentValues =
+            ContentValues().apply {
+                put(COL_ID, macro.id)
+                put(COL_TRIGGER_PHRASE, macro.triggerPhrase)
+                put(COL_TITLE, macro.title)
+                put(COL_ACTIONS_CSV, macro.actionsCsv)
             }
     }
 }

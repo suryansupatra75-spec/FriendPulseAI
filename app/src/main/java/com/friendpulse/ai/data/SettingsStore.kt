@@ -4,7 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.friendpulse.ai.model.AiProviderType
 import com.friendpulse.ai.model.AppSettings
+import com.friendpulse.ai.model.EmojiLevel
+import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.model.ReplyLanguageMode
+import com.friendpulse.ai.model.ReplyLength
 import com.friendpulse.ai.model.ReplyStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -189,7 +192,48 @@ class SettingsStore(context: Context) {
                 elevenLabsModelId = settingsPrefs.getString(
                     KEY_ELEVEN_LABS_MODEL_ID,
                     defaults.elevenLabsModelId
-                )?.ifBlank { defaults.elevenLabsModelId } ?: defaults.elevenLabsModelId
+                )?.ifBlank { defaults.elevenLabsModelId } ?: defaults.elevenLabsModelId,
+                vipOnlyMode = settingsPrefs.getBoolean(
+                    KEY_VIP_ONLY_MODE,
+                    defaults.vipOnlyMode
+                ),
+                blockedContactsCsv = settingsPrefs.getString(
+                    KEY_BLOCKED_CONTACTS_CSV,
+                    defaults.blockedContactsCsv
+                ).orEmpty(),
+                otpShieldEnabled = settingsPrefs.getBoolean(
+                    KEY_OTP_SHIELD_ENABLED,
+                    defaults.otpShieldEnabled
+                ),
+                batchDelaySeconds = settingsPrefs.getInt(
+                    KEY_BATCH_DELAY_SECONDS,
+                    defaults.batchDelaySeconds
+                ),
+                quickStatusMode = QuickStatusMode.fromName(
+                    settingsPrefs.getString(
+                        KEY_QUICK_STATUS_MODE,
+                        defaults.quickStatusMode.name
+                    ),
+                    defaults.quickStatusMode
+                ),
+                quickStatusExpiresAtMs = settingsPrefs.getLong(
+                    KEY_QUICK_STATUS_EXPIRES_AT_MS,
+                    defaults.quickStatusExpiresAtMs
+                ),
+                replyLength = ReplyLength.fromName(
+                    settingsPrefs.getString(
+                        KEY_REPLY_LENGTH,
+                        defaults.replyLength.name
+                    ),
+                    defaults.replyLength
+                ),
+                emojiLevel = EmojiLevel.fromName(
+                    settingsPrefs.getString(
+                        KEY_EMOJI_LEVEL,
+                        defaults.emojiLevel.name
+                    ),
+                    defaults.emojiLevel
+                )
             )
         )
     }
@@ -220,6 +264,14 @@ class SettingsStore(context: Context) {
             .putString(KEY_ELEVEN_LABS_API_KEY, settings.elevenLabsApiKey)
             .putString(KEY_ELEVEN_LABS_VOICE_ID, settings.elevenLabsVoiceId)
             .putString(KEY_ELEVEN_LABS_MODEL_ID, settings.elevenLabsModelId)
+            .putBoolean(KEY_VIP_ONLY_MODE, settings.vipOnlyMode)
+            .putString(KEY_BLOCKED_CONTACTS_CSV, settings.blockedContactsCsv)
+            .putBoolean(KEY_OTP_SHIELD_ENABLED, settings.otpShieldEnabled)
+            .putInt(KEY_BATCH_DELAY_SECONDS, settings.batchDelaySeconds)
+            .putString(KEY_QUICK_STATUS_MODE, settings.quickStatusMode.name)
+            .putLong(KEY_QUICK_STATUS_EXPIRES_AT_MS, settings.quickStatusExpiresAtMs)
+            .putString(KEY_REPLY_LENGTH, settings.replyLength.name)
+            .putString(KEY_EMOJI_LEVEL, settings.emojiLevel.name)
             .apply()
     }
 
@@ -228,7 +280,9 @@ class SettingsStore(context: Context) {
         cooldownSeconds = settings.cooldownSeconds.coerceAtLeast(0),
         quietStartHour = settings.quietStartHour.coerceIn(0, 23),
         quietEndHour = settings.quietEndHour.coerceIn(0, 23),
-        voiceLanguageTag = settings.voiceLanguageTag.ifBlank { "en-IN" }
+        voiceLanguageTag = settings.voiceLanguageTag.ifBlank { "en-IN" },
+        batchDelaySeconds = settings.batchDelaySeconds.coerceIn(0, 30),
+        quickStatusExpiresAtMs = settings.quickStatusExpiresAtMs.coerceAtLeast(0L)
     )
 
     companion object {
@@ -260,5 +314,13 @@ class SettingsStore(context: Context) {
         private const val KEY_ELEVEN_LABS_API_KEY = "eleven_labs_api_key"
         private const val KEY_ELEVEN_LABS_VOICE_ID = "eleven_labs_voice_id"
         private const val KEY_ELEVEN_LABS_MODEL_ID = "eleven_labs_model_id"
+        private const val KEY_VIP_ONLY_MODE = "vip_only_mode"
+        private const val KEY_BLOCKED_CONTACTS_CSV = "blocked_contacts_csv"
+        private const val KEY_OTP_SHIELD_ENABLED = "otp_shield_enabled"
+        private const val KEY_BATCH_DELAY_SECONDS = "batch_delay_seconds"
+        private const val KEY_QUICK_STATUS_MODE = "quick_status_mode"
+        private const val KEY_QUICK_STATUS_EXPIRES_AT_MS = "quick_status_expires_at_ms"
+        private const val KEY_REPLY_LENGTH = "reply_length"
+        private const val KEY_EMOJI_LEVEL = "emoji_level"
     }
 }

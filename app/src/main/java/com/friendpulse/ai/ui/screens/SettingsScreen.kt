@@ -18,16 +18,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -42,6 +46,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -51,14 +56,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.friendpulse.ai.model.AiProviderType
 import com.friendpulse.ai.model.ELEVEN_LABS_FEMALE_PRESETS
+import com.friendpulse.ai.model.EmojiLevel
 import com.friendpulse.ai.model.ReplyLanguageMode
+import com.friendpulse.ai.model.ReplyLength
 import com.friendpulse.ai.model.ReplyStyle
+import com.friendpulse.ai.model.VoiceMacro
 import com.friendpulse.ai.ui.MainUiState
 import com.friendpulse.ai.ui.MainViewModel
 import kotlin.math.roundToInt
@@ -73,8 +83,14 @@ fun SettingsScreen(
     var showApiKey by remember { mutableStateOf(false) }
     var showElevenLabsKey by remember { mutableStateOf(false) }
     var showFreeKeyGuide by remember { mutableStateOf(false) }
+    var showAddMacroDialog by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
     var cooldownSliderValue by remember(settings.cooldownSeconds) {
         mutableFloatStateOf(settings.cooldownSeconds.toFloat().coerceIn(0f, 120f))
+    }
+    var batchDelaySlider by remember(settings.batchDelaySeconds) {
+        mutableFloatStateOf(settings.batchDelaySeconds.toFloat().coerceIn(0f, 10f))
     }
 
     LazyColumn(
@@ -758,8 +774,437 @@ fun SettingsScreen(
             }
         }
 
+        // 4. Smart Rules & Personality
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Smart Rules & Personality",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    SettingsToggleRow(
+                        title = "OTP / Bank Shield",
+                        subtitle = "Never auto-reply or draft replies to OTP codes or sensitive bank alerts.",
+                        checked = settings.otpShieldEnabled,
+                        onCheckedChange = { otp ->
+                            viewModel.updateSmartRules(
+                                vipOnly = settings.vipOnlyMode,
+                                blockedCsv = settings.blockedContactsCsv,
+                                otpShield = otp,
+                                batchDelay = settings.batchDelaySeconds,
+                                replyLength = settings.replyLength,
+                                emojiLevel = settings.emojiLevel
+                            )
+                        }
+                    )
+
+                    HorizontalDivider()
+
+                    SettingsToggleRow(
+                        title = "VIP-Only Mode",
+                        subtitle = "Only auto-reply to contacts marked as VIP ⭐ in Saved Conversations.",
+                        checked = settings.vipOnlyMode,
+                        onCheckedChange = { vip ->
+                            viewModel.updateSmartRules(
+                                vipOnly = vip,
+                                blockedCsv = settings.blockedContactsCsv,
+                                otpShield = settings.otpShieldEnabled,
+                                batchDelay = settings.batchDelaySeconds,
+                                replyLength = settings.replyLength,
+                                emojiLevel = settings.emojiLevel
+                            )
+                        }
+                    )
+
+                    OutlinedTextField(
+                        value = settings.blockedContactsCsv,
+                        onValueChange = { csv ->
+                            viewModel.updateSmartRules(
+                                vipOnly = settings.vipOnlyMode,
+                                blockedCsv = csv,
+                                otpShield = settings.otpShieldEnabled,
+                                batchDelay = settings.batchDelaySeconds,
+                                replyLength = settings.replyLength,
+                                emojiLevel = settings.emojiLevel
+                            )
+                        },
+                        label = { Text("Blocked Contacts (comma-separated)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Smart Message Batch Delay",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${batchDelaySlider.roundToInt()}s",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            text = "Waits briefly so rapid back-to-back texts combine into one smart reply.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = batchDelaySlider,
+                            onValueChange = { batchDelaySlider = it },
+                            onValueChangeFinished = {
+                                viewModel.updateSmartRules(
+                                    vipOnly = settings.vipOnlyMode,
+                                    blockedCsv = settings.blockedContactsCsv,
+                                    otpShield = settings.otpShieldEnabled,
+                                    batchDelay = batchDelaySlider.roundToInt(),
+                                    replyLength = settings.replyLength,
+                                    emojiLevel = settings.emojiLevel
+                                )
+                            },
+                            valueRange = 0f..10f
+                        )
+                    }
+
+                    Text(
+                        text = "Reply Length",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReplyLength.entries.forEach { length ->
+                            FilterChip(
+                                selected = settings.replyLength == length,
+                                onClick = {
+                                    viewModel.updateSmartRules(
+                                        vipOnly = settings.vipOnlyMode,
+                                        blockedCsv = settings.blockedContactsCsv,
+                                        otpShield = settings.otpShieldEnabled,
+                                        batchDelay = settings.batchDelaySeconds,
+                                        replyLength = length,
+                                        emojiLevel = settings.emojiLevel
+                                    )
+                                },
+                                label = { Text(length.label) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Emoji Level",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EmojiLevel.entries.forEach { emojiLvl ->
+                            FilterChip(
+                                selected = settings.emojiLevel == emojiLvl,
+                                onClick = {
+                                    viewModel.updateSmartRules(
+                                        vipOnly = settings.vipOnlyMode,
+                                        blockedCsv = settings.blockedContactsCsv,
+                                        otpShield = settings.otpShieldEnabled,
+                                        batchDelay = settings.batchDelaySeconds,
+                                        replyLength = settings.replyLength,
+                                        emojiLevel = emojiLvl
+                                    )
+                                },
+                                label = { Text(emojiLvl.label) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Voice Macros
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Voice Macros",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Say or type a trigger phrase in Friend AI to run actions automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = { showAddMacroDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add")
+                        }
+                    }
+
+                    uiState.voiceMacros.forEach { macro ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "\"${macro.triggerPhrase}\" · ${macro.title}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Runs: ${macro.actionsCsv}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { viewModel.deleteVoiceMacro(macro.id) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = "Delete macro"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Backup & Restore (JSON)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Backup & Restore (JSON)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Export or restore your custom agents, contact memory notes, VIP/block flags, and voice macros.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = viewModel::exportBackup,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Export JSON")
+                        }
+                        OutlinedButton(
+                            onClick = { showImportDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Import JSON")
+                        }
+                    }
+                }
+            }
+        }
+
         item { Spacer(modifier = Modifier.height(8.dp)) }
     }
+
+    if (showAddMacroDialog) {
+        AddVoiceMacroDialog(
+            onDismiss = { showAddMacroDialog = false },
+            onSave = { macro ->
+                viewModel.saveVoiceMacro(macro)
+                showAddMacroDialog = false
+            }
+        )
+    }
+
+    val exportedJson = uiState.backupJsonText
+    if (exportedJson != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissBackupDialog,
+            title = { Text("Exported Backup JSON") },
+            text = {
+                OutlinedTextField(
+                    value = exportedJson,
+                    onValueChange = {},
+                    readOnly = true,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(exportedJson))
+                        viewModel.dismissBackupDialog()
+                    }
+                ) {
+                    Text("Copy & Close")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissBackupDialog) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showImportDialog) {
+        var importText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text("Import Backup JSON") },
+            text = {
+                OutlinedTextField(
+                    value = importText,
+                    onValueChange = { importText = it },
+                    label = { Text("Paste exported JSON here") },
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.importBackup(importText)
+                        showImportDialog = false
+                    },
+                    enabled = importText.isNotBlank()
+                ) {
+                    Text("Import")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AddVoiceMacroDialog(
+    onDismiss: () -> Unit,
+    onSave: (VoiceMacro) -> Unit
+) {
+    var triggerPhrase by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("") }
+    var runCatchUp by remember { mutableStateOf(true) }
+    var runNews by remember { mutableStateOf(true) }
+    var runReport by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Voice Macro") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = triggerPhrase,
+                    onValueChange = { triggerPhrase = it },
+                    label = { Text("Trigger phrase (e.g. morning briefing)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Short title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = runCatchUp, onCheckedChange = { runCatchUp = it })
+                    Text("Daily Catch-Up (CATCH_UP)")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = runNews, onCheckedChange = { runNews = it })
+                    Text("Latest News (NEWS)")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = runReport, onCheckedChange = { runReport = it })
+                    Text("AI Reply Report (REPORT)")
+                }
+            }
+        },
+        confirmButton = {
+            val actions = buildList {
+                if (runCatchUp) add("CATCH_UP")
+                if (runNews) add("NEWS")
+                if (runReport) add("REPORT")
+            }
+            Button(
+                onClick = {
+                    val now = System.currentTimeMillis()
+                    onSave(
+                        VoiceMacro(
+                            id = "macro_$now",
+                            triggerPhrase = triggerPhrase.trim(),
+                            title = title.trim().ifEmpty { triggerPhrase.trim() },
+                            actionsCsv = actions.joinToString(",")
+                        )
+                    )
+                },
+                enabled = triggerPhrase.isNotBlank() && actions.isNotEmpty()
+            ) {
+                Text("Save Macro")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

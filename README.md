@@ -186,6 +186,24 @@ FriendPulse AI can both recall recent incoming texts/auto-replies in conversatio
 
 ---
 
+## 10. 11 Special Features
+
+FriendPulse AI packs 11 built-in productivity, safety, and personalization features:
+
+1. **VIP & Blocklist Rules**: Star important people as **VIP ⭐**, block auto-replies per thread (**Block Auto-Reply 🚫**) or via **Blocked Contacts** in **Settings**, or turn on **VIP-Only Mode**.
+2. **Smart Message Batching**: Configure **Smart Batch Delay** (`0–10s`) in **Settings → Smart Rules & Personality** so rapid back-to-back messages from the same friend merge into one thoughtful reply.
+3. **Contact Memory Notes**: Save custom context notes inside any chat thread (e.g., *"College friend, prefers Hinglish"*); FriendPulse AI uses those notes automatically when replying.
+4. **1-Tap Quick Status Modes**: Switch between **Driving**, **Studying**, **Sleeping**, **Gaming**, or **Meeting** on the **Home** screen with automatic timer expiry (`30m`, `1h`, `2h`, or `Until Off`).
+5. **Daily Catch-Up Digest**: Tap **What Did I Miss?** at the top of **Chats** (or ask *"daily catch up"* / *"what did i miss"*) for an instant summary of today's unread chats and open follow-ups.
+6. **Smart Follow-Up Reminders**: Automatically spots commitments and time-sensitive requests (like *"call me"*, *"meet at 6"*, *"kal milte"*, *"bhej dena"*) and turns them into checkable reminders on **Home**.
+7. **Message Translator**: Tap **🌐 Translate** on any incoming message inside a thread to view an inline English translation (via cloud AI or built-in offline Hinglish/Hindi fallback).
+8. **Custom Voice Macros**: Trigger multi-step briefings with one phrase (such as *"morning routine"* or *"night check"* combining Catch-Up, News, and Reply Report), customizable in **Settings → Voice Macros**.
+9. **JSON Backup & Restore**: Export and restore your custom AI agents, contact notes/VIP/block flags, and voice macros as portable JSON in **Settings → Backup & Restore**.
+10. **OTP / Sensitive-Code Shield**: Enabled by default in **Settings**—automatically prevents auto-replying or drafting responses to OTPs, 2FA/verification codes, CVVs, and bank alerts.
+11. **Reply Length & Emoji Level Controls**: Fine-tune response personality in **Settings → Smart Rules & Personality** with **Short / Normal / Detailed** length and **None / Light / Expressive** emoji levels.
+
+---
+
 ## Privacy & Architecture Notes
 
 - **Local-First Storage**: Conversation threads, messages, pending drafts, agent definitions, and settings live locally on your device (`friendpulse.db` and `SharedPreferences`).

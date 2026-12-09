@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_ACTIONS_CSV
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_AGENT_ID
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_AGENT_NAME
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_ALT_CHILL_DRAFT
@@ -13,8 +14,10 @@ import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_APP_NAME
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_ASSIGNED_AGENT_ID
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_AUTO_SEND
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_CATEGORY
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_COMPLETED
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_CONTACT_FILTER_CSV
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_CONTACT_NAME
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_CONTACT_NOTES
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_CREATED_AT
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_CUSTOM_STYLE_NOTE
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_DELIVERY_STATUS
@@ -24,11 +27,13 @@ import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_ENABLED
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_ID
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_INCOMING_MESSAGE
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_IS_AI_GENERATED
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_IS_BLOCKED
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_IS_BUILT_IN
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_IS_CUSTOM
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_IS_GROUP
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_IS_INCOMING
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_IS_USER
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_IS_VIP
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_LAST_MESSAGE_PREVIEW
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_LAST_TIMESTAMP
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_NAME
@@ -40,33 +45,44 @@ import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_REPLY_STYLE
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_ROLE_SUMMARY
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_SENDER_NAME
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_SESSION_KEY
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_SOURCE_TEXT
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_STATUS
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_SUMMARY
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_SYSTEM_PROMPT
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_TARGET_PACKAGES_CSV
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_TEXT
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_THREAD_ID
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_TIMESTAMP
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_TITLE
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_TRIGGER_KEYWORDS_CSV
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_TRIGGER_PHRASE
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_UNREAD_COUNT
 import com.friendpulse.ai.data.DatabaseHelper.Companion.TABLE_AGENTS
 import com.friendpulse.ai.data.DatabaseHelper.Companion.TABLE_CONNECTED_APPS
+import com.friendpulse.ai.data.DatabaseHelper.Companion.TABLE_FOLLOW_UPS
 import com.friendpulse.ai.data.DatabaseHelper.Companion.TABLE_FRIEND_CHATS
 import com.friendpulse.ai.data.DatabaseHelper.Companion.TABLE_MESSAGES
 import com.friendpulse.ai.data.DatabaseHelper.Companion.TABLE_PENDING_DRAFTS
 import com.friendpulse.ai.data.DatabaseHelper.Companion.TABLE_THREADS
+import com.friendpulse.ai.data.DatabaseHelper.Companion.TABLE_VOICE_MACROS
 import com.friendpulse.ai.model.AiAgent
+import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.AutomationStats
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConnectedApp
 import com.friendpulse.ai.model.ConversationThread
+import com.friendpulse.ai.model.FollowUpReminder
 import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.PendingDraft
 import com.friendpulse.ai.model.ReplyReportItem
 import com.friendpulse.ai.model.ReplyStyle
+import com.friendpulse.ai.model.VoiceMacro
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Thread-safe SQLite repository exposing reactive change ticks for Compose and background services.
@@ -135,6 +151,24 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                 } else {
                     putNull(COL_ASSIGNED_AGENT_ID)
                 }
+            }
+            db.update(TABLE_THREADS, values, "$COL_ID = ?", arrayOf(threadId))
+        }
+        bumpVersion()
+    }
+
+    fun updateThreadContactMeta(
+        threadId: String,
+        contactNotes: String,
+        isVip: Boolean,
+        isBlocked: Boolean
+    ) {
+        synchronized(dbLock) {
+            val db = dbHelper.writableDatabase
+            val values = ContentValues().apply {
+                put(COL_CONTACT_NOTES, contactNotes.trim())
+                put(COL_IS_VIP, if (isVip) 1 else 0)
+                put(COL_IS_BLOCKED, if (isBlocked) 1 else 0)
             }
             db.update(TABLE_THREADS, values, "$COL_ID = ?", arrayOf(threadId))
         }
@@ -218,7 +252,10 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                         lastTimestamp = latestTimestamp,
                         unreadCount = updatedUnread,
                         preferredStyle = thread.preferredStyle ?: existing.preferredStyle,
-                        assignedAgentId = thread.assignedAgentId ?: existing.assignedAgentId
+                        assignedAgentId = thread.assignedAgentId ?: existing.assignedAgentId,
+                        contactNotes = thread.contactNotes.ifBlank { existing.contactNotes },
+                        isVip = thread.isVip || existing.isVip,
+                        isBlocked = thread.isBlocked || existing.isBlocked
                     )
                 }
 
@@ -573,6 +610,395 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
             items
         }
 
+    fun getFollowUps(includeCompleted: Boolean = false): List<FollowUpReminder> =
+        synchronized(dbLock) {
+            val db = dbHelper.readableDatabase
+            val selection = if (includeCompleted) null else "$COL_COMPLETED = 0"
+            val orderBy = if (includeCompleted) {
+                "$COL_COMPLETED ASC, $COL_CREATED_AT DESC, $COL_ID DESC"
+            } else {
+                "$COL_CREATED_AT DESC, $COL_ID DESC"
+            }
+            val results = mutableListOf<FollowUpReminder>()
+            db.query(
+                TABLE_FOLLOW_UPS,
+                null,
+                selection,
+                null,
+                null,
+                null,
+                orderBy
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    results.add(cursorToFollowUp(cursor))
+                }
+            }
+            results
+        }
+
+    fun insertFollowUp(reminder: FollowUpReminder): Long {
+        val insertedId = synchronized(dbLock) {
+            val db = dbHelper.writableDatabase
+            val cleanSummary = reminder.summary.trim()
+            if (cleanSummary.isBlank()) return@synchronized -1L
+            db.query(
+                TABLE_FOLLOW_UPS,
+                arrayOf(COL_ID),
+                "$COL_THREAD_ID = ? AND $COL_SUMMARY = ? AND $COL_COMPLETED = 0",
+                arrayOf(reminder.threadId, cleanSummary),
+                null,
+                null,
+                null,
+                "1"
+            ).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    return@synchronized cursor.reqLong(COL_ID)
+                }
+            }
+            db.insertOrThrow(
+                TABLE_FOLLOW_UPS,
+                null,
+                followUpToContentValues(reminder.copy(summary = cleanSummary))
+            )
+        }
+        if (insertedId > 0L) bumpVersion()
+        return insertedId
+    }
+
+    fun markFollowUpDone(id: Long, completed: Boolean) {
+        synchronized(dbLock) {
+            val db = dbHelper.writableDatabase
+            val values = ContentValues().apply {
+                put(COL_COMPLETED, if (completed) 1 else 0)
+            }
+            db.update(TABLE_FOLLOW_UPS, values, "$COL_ID = ?", arrayOf(id.toString()))
+        }
+        bumpVersion()
+    }
+
+    fun deleteFollowUp(id: Long) {
+        synchronized(dbLock) {
+            val db = dbHelper.writableDatabase
+            db.delete(TABLE_FOLLOW_UPS, "$COL_ID = ?", arrayOf(id.toString()))
+        }
+        bumpVersion()
+    }
+
+    fun getVoiceMacros(): List<VoiceMacro> = synchronized(dbLock) {
+        val db = dbHelper.readableDatabase
+        val results = mutableListOf<VoiceMacro>()
+        db.query(
+            TABLE_VOICE_MACROS,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "$COL_TITLE ASC"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                results.add(cursorToVoiceMacro(cursor))
+            }
+        }
+        results
+    }
+
+    fun saveVoiceMacro(macro: VoiceMacro) {
+        val normalizedId = macro.id.trim().ifEmpty { "macro_${System.currentTimeMillis()}" }
+        val normalized = macro.copy(
+            id = normalizedId,
+            triggerPhrase = macro.triggerPhrase.trim(),
+            title = macro.title.trim().ifEmpty { macro.triggerPhrase.trim() },
+            actionsCsv = macro.actionsCsv.trim()
+        )
+        if (normalized.triggerPhrase.isEmpty()) return
+
+        synchronized(dbLock) {
+            val db = dbHelper.writableDatabase
+            val values = DatabaseHelper.voiceMacroToContentValues(normalized)
+            val updated = db.update(TABLE_VOICE_MACROS, values, "$COL_ID = ?", arrayOf(normalizedId))
+            if (updated == 0) {
+                db.insertOrThrow(TABLE_VOICE_MACROS, null, values)
+            }
+        }
+        bumpVersion()
+    }
+
+    fun deleteVoiceMacro(id: String) {
+        synchronized(dbLock) {
+            val db = dbHelper.writableDatabase
+            db.delete(TABLE_VOICE_MACROS, "$COL_ID = ?", arrayOf(id))
+        }
+        bumpVersion()
+    }
+
+    fun exportBackupJson(settings: AppSettings): String {
+        val agentsSnapshot: List<AiAgent>
+        val threadsSnapshot: List<ConversationThread>
+        val macrosSnapshot: List<VoiceMacro>
+        synchronized(dbLock) {
+            val db = dbHelper.readableDatabase
+            agentsSnapshot = mutableListOf<AiAgent>().apply {
+                db.query(
+                    TABLE_AGENTS,
+                    null,
+                    "$COL_IS_BUILT_IN = 0",
+                    null,
+                    null,
+                    null,
+                    "$COL_CREATED_AT ASC"
+                ).use { cursor ->
+                    while (cursor.moveToNext()) add(cursorToAgent(cursor))
+                }
+            }
+            threadsSnapshot = mutableListOf<ConversationThread>().apply {
+                db.query(
+                    TABLE_THREADS,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    "$COL_LAST_TIMESTAMP DESC"
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val thread = cursorToThread(cursor)
+                        if (thread.contactNotes.isNotBlank() ||
+                            thread.isVip ||
+                            thread.isBlocked ||
+                            thread.preferredStyle != null ||
+                            !thread.assignedAgentId.isNullOrBlank()
+                        ) {
+                            add(thread)
+                        }
+                    }
+                }
+            }
+            macrosSnapshot = mutableListOf<VoiceMacro>().apply {
+                db.query(TABLE_VOICE_MACROS, null, null, null, null, null, "$COL_TITLE ASC")
+                    .use { cursor ->
+                        while (cursor.moveToNext()) add(cursorToVoiceMacro(cursor))
+                    }
+            }
+        }
+
+        val root = JSONObject().apply {
+            put("backupVersion", 2)
+            put("exportedAtMs", System.currentTimeMillis())
+            put("preferences", JSONObject().apply {
+                put("userDisplayName", settings.userDisplayName)
+                put("defaultStyle", settings.defaultStyle.name)
+                put("replyLength", settings.replyLength.name)
+                put("emojiLevel", settings.emojiLevel.name)
+                put("replyLanguageMode", settings.replyLanguageMode.name)
+                put("vipOnlyMode", settings.vipOnlyMode)
+                put("otpShieldEnabled", settings.otpShieldEnabled)
+                put("batchDelaySeconds", settings.batchDelaySeconds)
+            })
+            put("customAgents", JSONArray().apply {
+                for (agent in agentsSnapshot) {
+                    put(JSONObject().apply {
+                        put("id", agent.id)
+                        put("name", agent.name)
+                        put("emoji", agent.emoji)
+                        put("roleSummary", agent.roleSummary)
+                        put("systemPrompt", agent.systemPrompt)
+                        put("replyStyle", agent.replyStyle.name)
+                        put("customStyleNote", agent.customStyleNote)
+                        put("autoSend", agent.autoSend)
+                        put("enabled", agent.enabled)
+                        put("targetPackagesCsv", agent.targetPackagesCsv)
+                        put("contactFilterCsv", agent.contactFilterCsv)
+                        put("triggerKeywordsCsv", agent.triggerKeywordsCsv)
+                        put("createdAt", agent.createdAt)
+                    })
+                }
+            })
+            put("threadMeta", JSONArray().apply {
+                for (thread in threadsSnapshot) {
+                    put(JSONObject().apply {
+                        put("id", thread.id)
+                        put("packageName", thread.packageName)
+                        put("appName", thread.appName)
+                        put("contactName", thread.contactName)
+                        put("isGroup", thread.isGroup)
+                        put("contactNotes", thread.contactNotes)
+                        put("isVip", thread.isVip)
+                        put("isBlocked", thread.isBlocked)
+                        put("preferredStyle", thread.preferredStyle?.name ?: JSONObject.NULL)
+                        put("assignedAgentId", thread.assignedAgentId ?: JSONObject.NULL)
+                    })
+                }
+            })
+            put("voiceMacros", JSONArray().apply {
+                for (macro in macrosSnapshot) {
+                    put(JSONObject().apply {
+                        put("id", macro.id)
+                        put("triggerPhrase", macro.triggerPhrase)
+                        put("title", macro.title)
+                        put("actionsCsv", macro.actionsCsv)
+                    })
+                }
+            })
+        }
+        return root.toString(2)
+    }
+
+    fun importBackupJson(jsonText: String): Result<Int> {
+        val trimmed = jsonText.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Backup JSON is empty"))
+        }
+        return try {
+            val root = JSONObject(trimmed)
+            var restoredCount = 0
+            synchronized(dbLock) {
+                val db = dbHelper.writableDatabase
+                db.beginTransaction()
+                try {
+                    val agentsArray = root.optJSONArray("customAgents")
+                    if (agentsArray != null) {
+                        for (i in 0 until agentsArray.length()) {
+                            val obj = agentsArray.optJSONObject(i) ?: continue
+                            val name = obj.optString("name", "").trim()
+                            if (name.isEmpty()) continue
+                            val agentId = obj.optString("id", "").trim()
+                                .ifEmpty { "agent_import_${System.currentTimeMillis()}_$i" }
+                            val agent = AiAgent(
+                                id = agentId,
+                                name = name,
+                                emoji = obj.optString("emoji", "🤖").ifBlank { "🤖" },
+                                roleSummary = obj.optString("roleSummary", ""),
+                                systemPrompt = obj.optString("systemPrompt", ""),
+                                replyStyle = ReplyStyle.fromName(obj.optString("replyStyle", "FRIEND")),
+                                customStyleNote = obj.optString("customStyleNote", ""),
+                                autoSend = obj.optBoolean("autoSend", false),
+                                enabled = obj.optBoolean("enabled", true),
+                                targetPackagesCsv = obj.optString("targetPackagesCsv", ""),
+                                contactFilterCsv = obj.optString("contactFilterCsv", ""),
+                                triggerKeywordsCsv = obj.optString("triggerKeywordsCsv", ""),
+                                isBuiltIn = false,
+                                createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                            )
+                            val values = DatabaseHelper.agentToContentValues(agent)
+                            val updated = db.update(TABLE_AGENTS, values, "$COL_ID = ?", arrayOf(agent.id))
+                            if (updated == 0) {
+                                db.insertOrThrow(TABLE_AGENTS, null, values)
+                            }
+                            restoredCount++
+                        }
+                    }
+
+                    val threadsArray = root.optJSONArray("threadMeta")
+                    if (threadsArray != null) {
+                        for (i in 0 until threadsArray.length()) {
+                            val obj = threadsArray.optJSONObject(i) ?: continue
+                            val pkg = obj.optString("packageName", "").trim()
+                            val contact = obj.optString("contactName", "").trim()
+                            val threadId = obj.optString("id", "").trim().ifEmpty {
+                                if (pkg.isNotEmpty() && contact.isNotEmpty()) {
+                                    ConnectedAppsCatalog.makeThreadId(pkg, contact)
+                                } else {
+                                    ""
+                                }
+                            }
+                            if (threadId.isEmpty()) continue
+
+                            val notes = obj.optString("contactNotes", "").trim()
+                            val isVip = obj.optBoolean("isVip", false)
+                            val isBlocked = obj.optBoolean("isBlocked", false)
+                            val prefStyleRaw = if (obj.isNull("preferredStyle")) {
+                                null
+                            } else {
+                                obj.optString("preferredStyle", "").trim().ifEmpty { null }
+                            }
+                            val assignedAgent = if (obj.isNull("assignedAgentId")) {
+                                null
+                            } else {
+                                obj.optString("assignedAgentId", "").trim().ifEmpty { null }
+                            }
+
+                            val existing = getThreadLocked(db, threadId)
+                            if (existing != null) {
+                                val updatedThread = existing.copy(
+                                    contactNotes = notes,
+                                    isVip = isVip,
+                                    isBlocked = isBlocked,
+                                    preferredStyle = prefStyleRaw?.let { ReplyStyle.fromName(it) }
+                                        ?: existing.preferredStyle,
+                                    assignedAgentId = assignedAgent ?: existing.assignedAgentId
+                                )
+                                db.update(
+                                    TABLE_THREADS,
+                                    threadToContentValues(updatedThread),
+                                    "$COL_ID = ?",
+                                    arrayOf(threadId)
+                                )
+                                restoredCount++
+                            } else if (pkg.isNotEmpty() && contact.isNotEmpty()) {
+                                val appName = obj.optString("appName", "")
+                                    .ifBlank { ConnectedAppsCatalog.displayNameForPackage(pkg) }
+                                val newThread = ConversationThread(
+                                    id = threadId,
+                                    packageName = pkg,
+                                    appName = appName,
+                                    contactName = contact,
+                                    isGroup = obj.optBoolean("isGroup", false),
+                                    lastMessagePreview = "",
+                                    lastTimestamp = System.currentTimeMillis(),
+                                    unreadCount = 0,
+                                    preferredStyle = prefStyleRaw?.let { ReplyStyle.fromName(it) },
+                                    assignedAgentId = assignedAgent,
+                                    contactNotes = notes,
+                                    isVip = isVip,
+                                    isBlocked = isBlocked
+                                )
+                                db.insertOrThrow(TABLE_THREADS, null, threadToContentValues(newThread))
+                                restoredCount++
+                            }
+                        }
+                    }
+
+                    val macrosArray = root.optJSONArray("voiceMacros")
+                    if (macrosArray != null) {
+                        for (i in 0 until macrosArray.length()) {
+                            val obj = macrosArray.optJSONObject(i) ?: continue
+                            val trigger = obj.optString("triggerPhrase", "").trim()
+                            if (trigger.isEmpty()) continue
+                            val macroId = obj.optString("id", "").trim()
+                                .ifEmpty { "macro_import_${System.currentTimeMillis()}_$i" }
+                            val macro = VoiceMacro(
+                                id = macroId,
+                                triggerPhrase = trigger,
+                                title = obj.optString("title", trigger).ifBlank { trigger },
+                                actionsCsv = obj.optString("actionsCsv", "CATCH_UP")
+                            )
+                            val values = DatabaseHelper.voiceMacroToContentValues(macro)
+                            val updated = db.update(
+                                TABLE_VOICE_MACROS,
+                                values,
+                                "$COL_ID = ?",
+                                arrayOf(macro.id)
+                            )
+                            if (updated == 0) {
+                                db.insertOrThrow(TABLE_VOICE_MACROS, null, values)
+                            }
+                            restoredCount++
+                        }
+                    }
+
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            if (restoredCount > 0) bumpVersion()
+            Result.success(restoredCount)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
     /**
      * Populates realistic sample conversations and one pending draft when the database has no threads yet.
      */
@@ -825,11 +1251,22 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
     }
 
     /**
-     * Updates an existing thread in place or inserts a new one without triggering CASCADE delete.
+     * Updates an existing thread in place or inserts a new one without triggering CASCADE delete,
+     * preserving saved contactNotes, VIP, and blocked flags unless explicitly set.
      */
     private fun upsertThreadLocked(db: SQLiteDatabase, thread: ConversationThread) {
-        val values = threadToContentValues(thread)
-        val updated = db.update(TABLE_THREADS, values, "$COL_ID = ?", arrayOf(thread.id))
+        val existing = getThreadLocked(db, thread.id)
+        val merged = if (existing == null) {
+            thread
+        } else {
+            thread.copy(
+                contactNotes = thread.contactNotes.ifBlank { existing.contactNotes },
+                isVip = thread.isVip || existing.isVip,
+                isBlocked = thread.isBlocked || existing.isBlocked
+            )
+        }
+        val values = threadToContentValues(merged)
+        val updated = db.update(TABLE_THREADS, values, "$COL_ID = ?", arrayOf(merged.id))
         if (updated == 0) {
             db.insertOrThrow(TABLE_THREADS, null, values)
         }
@@ -865,6 +1302,20 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
             } else {
                 putNull(COL_ASSIGNED_AGENT_ID)
             }
+            put(COL_CONTACT_NOTES, thread.contactNotes)
+            put(COL_IS_VIP, if (thread.isVip) 1 else 0)
+            put(COL_IS_BLOCKED, if (thread.isBlocked) 1 else 0)
+        }
+
+    private fun followUpToContentValues(reminder: FollowUpReminder): ContentValues =
+        ContentValues().apply {
+            put(COL_THREAD_ID, reminder.threadId)
+            put(COL_CONTACT_NAME, reminder.contactName)
+            put(COL_APP_NAME, reminder.appName)
+            put(COL_SUMMARY, reminder.summary)
+            put(COL_SOURCE_TEXT, reminder.sourceText)
+            put(COL_COMPLETED, if (reminder.completed) 1 else 0)
+            put(COL_CREATED_AT, reminder.createdAt)
         }
 
     private fun messageToContentValues(message: ChatMessage): ContentValues =
@@ -924,9 +1375,30 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
             lastTimestamp = cursor.reqLong(COL_LAST_TIMESTAMP),
             unreadCount = cursor.reqInt(COL_UNREAD_COUNT),
             preferredStyle = styleRaw?.let { ReplyStyle.fromName(it) },
-            assignedAgentId = cursor.optString(COL_ASSIGNED_AGENT_ID)
+            assignedAgentId = cursor.optString(COL_ASSIGNED_AGENT_ID),
+            contactNotes = cursor.reqString(COL_CONTACT_NOTES),
+            isVip = cursor.reqBool(COL_IS_VIP),
+            isBlocked = cursor.reqBool(COL_IS_BLOCKED)
         )
     }
+
+    private fun cursorToFollowUp(cursor: Cursor): FollowUpReminder = FollowUpReminder(
+        id = cursor.reqLong(COL_ID),
+        threadId = cursor.reqString(COL_THREAD_ID),
+        contactName = cursor.reqString(COL_CONTACT_NAME),
+        appName = cursor.reqString(COL_APP_NAME),
+        summary = cursor.reqString(COL_SUMMARY),
+        sourceText = cursor.reqString(COL_SOURCE_TEXT),
+        completed = cursor.reqBool(COL_COMPLETED),
+        createdAt = cursor.reqLong(COL_CREATED_AT)
+    )
+
+    private fun cursorToVoiceMacro(cursor: Cursor): VoiceMacro = VoiceMacro(
+        id = cursor.reqString(COL_ID),
+        triggerPhrase = cursor.reqString(COL_TRIGGER_PHRASE),
+        title = cursor.reqString(COL_TITLE),
+        actionsCsv = cursor.reqString(COL_ACTIONS_CSV)
+    )
 
     private fun cursorToMessage(cursor: Cursor): ChatMessage = ChatMessage(
         id = cursor.reqLong(COL_ID),

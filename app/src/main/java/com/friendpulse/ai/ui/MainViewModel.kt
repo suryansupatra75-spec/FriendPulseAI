@@ -15,11 +15,16 @@ import com.friendpulse.ai.model.AutomationStats
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConnectedApp
 import com.friendpulse.ai.model.ConversationThread
+import com.friendpulse.ai.model.EmojiLevel
+import com.friendpulse.ai.model.FollowUpReminder
 import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.PendingDraft
+import com.friendpulse.ai.model.QuickStatusMode
 import com.friendpulse.ai.model.ReplyLanguageMode
+import com.friendpulse.ai.model.ReplyLength
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.ReplySuggestions
+import com.friendpulse.ai.model.VoiceMacro
 import com.friendpulse.ai.service.AutoReplyOrchestrator
 import com.friendpulse.ai.service.FriendPulseAccessibilityService
 import com.friendpulse.ai.service.NotificationAccessHelper
@@ -77,6 +82,12 @@ data class MainUiState(
     val callTasks: List<AutoReplyOrchestrator.CallTaskStatus> = emptyList(),
     val elevenLabsTestMessage: String? = null,
     val isTestingElevenLabs: Boolean = false,
+    val followUps: List<FollowUpReminder> = emptyList(),
+    val voiceMacros: List<VoiceMacro> = emptyList(),
+    val dailyCatchUpText: String? = null,
+    val isGeneratingCatchUp: Boolean = false,
+    val translatedMessages: Map<Long, String> = emptyMap(),
+    val backupJsonText: String? = null,
     val isBusy: Boolean = false,
     val isGeneratingSuggestions: Boolean = false,
     val isSendingFriendChat: Boolean = false,
@@ -99,7 +110,9 @@ private data class DbSnapshot(
     val selectedThreadHasLiveReply: Boolean = false,
     val agents: List<AiAgent> = emptyList(),
     val referencedThread: ConversationThread? = null,
-    val friendChatEntries: List<FriendChatEntry> = emptyList()
+    val friendChatEntries: List<FriendChatEntry> = emptyList(),
+    val followUps: List<FollowUpReminder> = emptyList(),
+    val voiceMacros: List<VoiceMacro> = emptyList()
 )
 
 private data class ControlState(
@@ -123,6 +136,10 @@ private data class ControlState(
     val connectionTestSuccess: Boolean? = null,
     val elevenLabsTestMessage: String? = null,
     val isTestingElevenLabs: Boolean = false,
+    val dailyCatchUpText: String? = null,
+    val isGeneratingCatchUp: Boolean = false,
+    val translatedMessages: Map<Long, String> = emptyMap(),
+    val backupJsonText: String? = null,
     val statusBanner: String? = null,
     val snackbarMessage: String? = null
 )
@@ -221,6 +238,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             callTasks = callTasks,
             elevenLabsTestMessage = controls.elevenLabsTestMessage,
             isTestingElevenLabs = controls.isTestingElevenLabs,
+            followUps = snapshot.followUps,
+            voiceMacros = snapshot.voiceMacros,
+            dailyCatchUpText = controls.dailyCatchUpText,
+            isGeneratingCatchUp = controls.isGeneratingCatchUp,
+            translatedMessages = controls.translatedMessages,
+            backupJsonText = controls.backupJsonText,
             isBusy = controls.isBusy,
             isGeneratingSuggestions = controls.isGeneratingSuggestions,
             isSendingFriendChat = controls.isSendingFriendChat,
@@ -274,6 +297,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val hasLiveReply = selectedThreadId?.let { RemoteInputCache.hasLiveReplyAction(it) } ?: false
             val referenced = referencedThreadId?.let { repository.getThread(it) }
             val friendEntries = repository.getFriendChatEntries(friendSessionKey(resolvedAgentId), limit = 60)
+            val followUps = repository.getFollowUps(includeCompleted = false)
+            val voiceMacros = repository.getVoiceMacros()
 
             DbSnapshot(
                 stats = repository.getStats(),
@@ -285,7 +310,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedThreadHasLiveReply = hasLiveReply,
                 agents = agents,
                 referencedThread = referenced,
-                friendChatEntries = friendEntries
+                friendChatEntries = friendEntries,
+                followUps = followUps,
+                voiceMacros = voiceMacros
             )
         }
         dbSnapshot.value = snapshot
@@ -883,6 +910,186 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeSnackbar() {
         controlState.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun setQuickStatusMode(mode: QuickStatusMode, durationMinutes: Int) {
+        val expiresAt = if (mode == QuickStatusMode.NONE || durationMinutes <= 0) {
+            0L
+        } else {
+            System.currentTimeMillis() + durationMinutes * 60_000L
+        }
+        settingsStore.updateSettings {
+            it.copy(
+                quickStatusMode = mode,
+                quickStatusExpiresAtMs = expiresAt
+            )
+        }
+        val msg = if (mode == QuickStatusMode.NONE) {
+            "Quick Status cleared."
+        } else {
+            "Status set to ${mode.emoji} ${mode.label}."
+        }
+        controlState.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun markFollowUpDone(id: Long, done: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markFollowUpDone(id, done)
+        }
+    }
+
+    fun deleteFollowUp(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteFollowUp(id)
+        }
+    }
+
+    fun updateThreadContactMeta(
+        threadId: String,
+        notes: String,
+        isVip: Boolean,
+        isBlocked: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateThreadContactMeta(threadId, notes.trim(), isVip, isBlocked)
+            controlState.update {
+                it.copy(snackbarMessage = "Updated contact memory & rules.")
+            }
+        }
+    }
+
+    fun generateDailyCatchUp() {
+        viewModelScope.launch {
+            controlState.update { it.copy(isGeneratingCatchUp = true) }
+            try {
+                val digest = withContext(Dispatchers.IO) {
+                    orchestrator.buildDailyCatchUpDigest()
+                }
+                controlState.update {
+                    it.copy(
+                        isGeneratingCatchUp = false,
+                        dailyCatchUpText = digest
+                    )
+                }
+            } catch (e: Exception) {
+                controlState.update {
+                    it.copy(
+                        isGeneratingCatchUp = false,
+                        snackbarMessage = "Could not build catch-up: ${e.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissDailyCatchUp() {
+        controlState.update { it.copy(dailyCatchUpText = null) }
+    }
+
+    fun translateMessage(messageId: Long, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val translated = withContext(Dispatchers.IO) {
+                    aiClient.translateText(settingsStore.currentSettings(), clean, "English")
+                }
+                controlState.update {
+                    it.copy(translatedMessages = it.translatedMessages + (messageId to translated))
+                }
+            } catch (e: Exception) {
+                controlState.update {
+                    it.copy(snackbarMessage = "Translation failed: ${e.message ?: "error"}")
+                }
+            }
+        }
+    }
+
+    fun saveVoiceMacro(macro: VoiceMacro) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveVoiceMacro(macro)
+            controlState.update {
+                it.copy(snackbarMessage = "Saved voice macro \"${macro.triggerPhrase}\".")
+            }
+        }
+    }
+
+    fun deleteVoiceMacro(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteVoiceMacro(id)
+            controlState.update {
+                it.copy(snackbarMessage = "Voice macro removed.")
+            }
+        }
+    }
+
+    fun updateSmartRules(
+        vipOnly: Boolean,
+        blockedCsv: String,
+        otpShield: Boolean,
+        batchDelay: Int,
+        replyLength: ReplyLength,
+        emojiLevel: EmojiLevel
+    ) {
+        settingsStore.updateSettings {
+            it.copy(
+                vipOnlyMode = vipOnly,
+                blockedContactsCsv = blockedCsv,
+                otpShieldEnabled = otpShield,
+                batchDelaySeconds = batchDelay.coerceIn(0, 10),
+                replyLength = replyLength,
+                emojiLevel = emojiLevel
+            )
+        }
+    }
+
+    fun exportBackup() {
+        viewModelScope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    repository.exportBackupJson(settingsStore.currentSettings())
+                }
+                controlState.update {
+                    it.copy(
+                        backupJsonText = json,
+                        snackbarMessage = "Backup JSON ready to copy."
+                    )
+                }
+            } catch (e: Exception) {
+                controlState.update {
+                    it.copy(snackbarMessage = "Backup export failed: ${e.message ?: "error"}")
+                }
+            }
+        }
+    }
+
+    fun dismissBackupDialog() {
+        controlState.update { it.copy(backupJsonText = null) }
+    }
+
+    fun importBackup(jsonText: String) {
+        val cleaned = jsonText.trim()
+        if (cleaned.isEmpty()) {
+            controlState.update { it.copy(snackbarMessage = "Paste backup JSON first.") }
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                repository.importBackupJson(cleaned)
+            }
+            result.fold(
+                onSuccess = { count ->
+                    controlState.update {
+                        it.copy(snackbarMessage = "Imported $count items from backup!")
+                    }
+                },
+                onFailure = { error ->
+                    controlState.update {
+                        it.copy(snackbarMessage = "Import failed: ${error.message ?: "invalid JSON"}")
+                    }
+                }
+            )
+        }
     }
 
     private fun friendSessionKey(agentId: String): String =

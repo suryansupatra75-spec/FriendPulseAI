@@ -203,6 +203,59 @@ class AiProviderClient {
         }
     }
 
+    suspend fun translateText(
+        settings: AppSettings,
+        text: String,
+        targetLanguage: String = "English"
+    ): String {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return ""
+
+        val offline = SpecialFeaturesAnalyzer.offlineTranslateToEnglish(cleaned)
+        if (settings.providerType == AiProviderType.OFFLINE_FRIEND || validateProviderConfig(settings) != null) {
+            return offline
+        }
+
+        return withContext(Dispatchers.IO) {
+            val response = requestCompletion(
+                settings = settings,
+                systemPrompt = "You are a concise translator. Translate the user's message naturally into $targetLanguage. Return ONLY the translation with no extra commentary.",
+                messages = listOf("user" to cleaned),
+                maxOutputTokens = 160,
+                connectTimeoutMs = 10_000,
+                readTimeoutMs = 12_000
+            )
+            response.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: offline
+        }
+    }
+
+    suspend fun summarizeDailyCatchUp(
+        settings: AppSettings,
+        rawDigest: String
+    ): String {
+        val cleaned = rawDigest.trim()
+        if (cleaned.isEmpty()) {
+            return "All caught up! No new messages or open follow-ups today."
+        }
+
+        val offlineSummary = "📋 Today's Catch-Up:\n$cleaned"
+        if (settings.providerType == AiProviderType.OFFLINE_FRIEND || validateProviderConfig(settings) != null) {
+            return offlineSummary
+        }
+
+        return withContext(Dispatchers.IO) {
+            val response = requestCompletion(
+                settings = settings,
+                systemPrompt = "Summarize these recent chats and open follow-up reminders into a crisp, friendly 'What You Missed' catch-up brief in 3 to 5 short bullet points.",
+                messages = listOf("user" to cleaned),
+                maxOutputTokens = 260,
+                connectTimeoutMs = 10_000,
+                readTimeoutMs = 14_000
+            )
+            response.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: offlineSummary
+        }
+    }
+
     /**
      * Parses model JSON output into ReplySuggestions, stripping markdown code fences if present
      * and gracefully falling back to [fallback] if parsing fails or fields are empty.
