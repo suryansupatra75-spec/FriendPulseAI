@@ -41,6 +41,7 @@ import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_PACKAGE_NAME
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_PREFERRED_STYLE
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_PRIMARY_DRAFT
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_REFERENCED_THREAD_ID
+import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_REPLY_MODE
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_REPLY_STYLE
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_ROLE_SUMMARY
 import com.friendpulse.ai.data.DatabaseHelper.Companion.COL_SENDER_NAME
@@ -70,6 +71,7 @@ import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.AutomationStats
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConnectedApp
+import com.friendpulse.ai.model.ContactReplyMode
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.FollowUpReminder
 import com.friendpulse.ai.model.FriendChatEntry
@@ -175,6 +177,17 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
         bumpVersion()
     }
 
+    fun updateThreadReplyMode(threadId: String, replyMode: ContactReplyMode) {
+        synchronized(dbLock) {
+            val db = dbHelper.writableDatabase
+            val values = ContentValues().apply {
+                put(COL_REPLY_MODE, replyMode.name)
+            }
+            db.update(TABLE_THREADS, values, "$COL_ID = ?", arrayOf(threadId))
+        }
+        bumpVersion()
+    }
+
     fun clearThreadUnread(threadId: String) {
         synchronized(dbLock) {
             val db = dbHelper.writableDatabase
@@ -255,7 +268,12 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                         assignedAgentId = thread.assignedAgentId ?: existing.assignedAgentId,
                         contactNotes = thread.contactNotes.ifBlank { existing.contactNotes },
                         isVip = thread.isVip || existing.isVip,
-                        isBlocked = thread.isBlocked || existing.isBlocked
+                        isBlocked = thread.isBlocked || existing.isBlocked,
+                        replyMode = if (thread.replyMode != ContactReplyMode.DEFAULT) {
+                            thread.replyMode
+                        } else {
+                            existing.replyMode
+                        }
                     )
                 }
 
@@ -1262,7 +1280,12 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
             thread.copy(
                 contactNotes = thread.contactNotes.ifBlank { existing.contactNotes },
                 isVip = thread.isVip || existing.isVip,
-                isBlocked = thread.isBlocked || existing.isBlocked
+                isBlocked = thread.isBlocked || existing.isBlocked,
+                replyMode = if (thread.replyMode != ContactReplyMode.DEFAULT) {
+                    thread.replyMode
+                } else {
+                    existing.replyMode
+                }
             )
         }
         val values = threadToContentValues(merged)
@@ -1305,6 +1328,7 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
             put(COL_CONTACT_NOTES, thread.contactNotes)
             put(COL_IS_VIP, if (thread.isVip) 1 else 0)
             put(COL_IS_BLOCKED, if (thread.isBlocked) 1 else 0)
+            put(COL_REPLY_MODE, thread.replyMode.name)
         }
 
     private fun followUpToContentValues(reminder: FollowUpReminder): ContentValues =
@@ -1378,7 +1402,8 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
             assignedAgentId = cursor.optString(COL_ASSIGNED_AGENT_ID),
             contactNotes = cursor.reqString(COL_CONTACT_NOTES),
             isVip = cursor.reqBool(COL_IS_VIP),
-            isBlocked = cursor.reqBool(COL_IS_BLOCKED)
+            isBlocked = cursor.reqBool(COL_IS_BLOCKED),
+            replyMode = ContactReplyMode.fromName(cursor.optString(COL_REPLY_MODE))
         )
     }
 

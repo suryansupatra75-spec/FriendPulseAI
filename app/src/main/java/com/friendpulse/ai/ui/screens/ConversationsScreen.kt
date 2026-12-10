@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.friendpulse.ai.model.AiAgent
 import com.friendpulse.ai.model.ChatMessage
+import com.friendpulse.ai.model.ContactReplyMode
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.ui.MainUiState
@@ -83,7 +84,8 @@ fun ConversationsScreen(
             onOpenThread = viewModel::openThread,
             onSeedDemo = viewModel::seedDemoChats,
             onGenerateCatchUp = viewModel::generateDailyCatchUp,
-            onDismissCatchUp = viewModel::dismissDailyCatchUp
+            onDismissCatchUp = viewModel::dismissDailyCatchUp,
+            onUpdateReplyMode = viewModel::updateThreadReplyMode
         )
     } else {
         ThreadDetailContent(
@@ -98,6 +100,9 @@ fun ConversationsScreen(
             onBack = viewModel::closeThread,
             onUpdatePreferences = { style, agentId ->
                 viewModel.updateThreadPreferences(selectedThread.id, style, agentId)
+            },
+            onUpdateReplyMode = { mode ->
+                viewModel.updateThreadReplyMode(selectedThread.id, mode)
             },
             onUpdateContactMeta = { notes, isVip, isBlocked ->
                 viewModel.updateThreadContactMeta(selectedThread.id, notes, isVip, isBlocked)
@@ -123,7 +128,8 @@ private fun ThreadListContent(
     onOpenThread: (String) -> Unit,
     onSeedDemo: () -> Unit,
     onGenerateCatchUp: () -> Unit,
-    onDismissCatchUp: () -> Unit
+    onDismissCatchUp: () -> Unit,
+    onUpdateReplyMode: (String, ContactReplyMode) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedAppFilter by remember { mutableStateOf<String?>(null) }
@@ -330,7 +336,8 @@ private fun ThreadListContent(
                     ThreadRowCard(
                         thread = thread,
                         assignedAgent = thread.assignedAgentId?.let { agentById[it] },
-                        onClick = { onOpenThread(thread.id) }
+                        onClick = { onOpenThread(thread.id) },
+                        onUpdateReplyMode = { mode -> onUpdateReplyMode(thread.id, mode) }
                     )
                 }
             }
@@ -338,11 +345,13 @@ private fun ThreadListContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ThreadRowCard(
     thread: ConversationThread,
     assignedAgent: AiAgent?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onUpdateReplyMode: (ContactReplyMode) -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -451,6 +460,22 @@ private fun ThreadRowCard(
                         )
                     }
                 }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ContactReplyMode.entries) { mode ->
+                        val chipLabel = when (mode) {
+                            ContactReplyMode.DEFAULT -> "Global"
+                            ContactReplyMode.AUTO -> "Auto"
+                            ContactReplyMode.MANUAL -> "Manual"
+                            ContactReplyMode.SILENT -> "Off"
+                        }
+                        FilterChip(
+                            selected = thread.replyMode == mode,
+                            onClick = { onUpdateReplyMode(mode) },
+                            label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
             }
         }
     }
@@ -469,6 +494,7 @@ private fun ThreadDetailContent(
     isBusy: Boolean,
     onBack: () -> Unit,
     onUpdatePreferences: (ReplyStyle?, String?) -> Unit,
+    onUpdateReplyMode: (ContactReplyMode) -> Unit,
     onUpdateContactMeta: (String, Boolean, Boolean) -> Unit,
     onTranslateMessage: (Long, String) -> Unit,
     onTalkToFriend: () -> Unit,
@@ -573,6 +599,47 @@ private fun ThreadDetailContent(
                             imageVector = if (showPreferences) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                // Chat Reply Mode quick selector
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Chat Reply Mode",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ContactReplyMode.entries.forEach { mode ->
+                            val chipLabel = when (mode) {
+                                ContactReplyMode.DEFAULT -> "Global"
+                                ContactReplyMode.AUTO -> "Auto"
+                                ContactReplyMode.MANUAL -> "Manual"
+                                ContactReplyMode.SILENT -> "Off"
+                            }
+                            FilterChip(
+                                selected = thread.replyMode == mode,
+                                onClick = { onUpdateReplyMode(mode) },
+                                label = { Text(chipLabel) }
+                            )
+                        }
+                    }
+                    if (thread.replyMode == ContactReplyMode.SILENT) {
+                        Text(
+                            text = "Won't reply or draft for this contact until you change it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                 }

@@ -237,7 +237,6 @@ class AutoFriendNotificationService : NotificationListenerService() {
     ): ExtractedMessage? {
         val extras = notification.extras ?: Bundle.EMPTY
         val extraTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        if (isGenericOrSelfTitle(extraTitle)) return null
 
         val messagingStyle = NotificationCompat.MessagingStyle
             .extractMessagingStyleFromNotification(notification)
@@ -378,7 +377,19 @@ class AutoFriendNotificationService : NotificationListenerService() {
     }
 
     private fun findReplyAction(notification: Notification): Notification.Action? {
-        val actions = notification.actions ?: return null
+        val primaryActions = notification.actions?.toList().orEmpty()
+        val primaryMatch = pickReplyAction(primaryActions)
+        if (primaryMatch != null) return primaryMatch
+
+        val wearableActions = try {
+            Notification.WearableExtender(notification).actions
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return pickReplyAction(wearableActions)
+    }
+
+    private fun pickReplyAction(actions: List<Notification.Action>): Notification.Action? {
         val candidates = actions.filter { action ->
             action.actionIntent != null && !action.remoteInputs.isNullOrEmpty()
         }
@@ -487,7 +498,6 @@ class AutoFriendNotificationService : NotificationListenerService() {
             "you:",
             "you sent",
             "you reacted",
-            "replied to you",
             "typing...",
             "typing…",
             "recording...",

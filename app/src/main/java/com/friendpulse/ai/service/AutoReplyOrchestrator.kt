@@ -30,6 +30,7 @@ import com.friendpulse.ai.model.AiAgent
 import com.friendpulse.ai.model.AiProviderType
 import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.ChatMessage
+import com.friendpulse.ai.model.ContactReplyMode
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.FollowUpReminder
 import com.friendpulse.ai.model.FriendChatEntry
@@ -63,6 +64,9 @@ class AutoReplyOrchestrator(
 
     private val _islandStatus = MutableStateFlow("Ready")
     val islandStatus: StateFlow<String> = _islandStatus.asStateFlow()
+
+    private val _lastAutomationStatus = MutableStateFlow("Waiting for incoming messages")
+    val lastAutomationStatus: StateFlow<String> = _lastAutomationStatus.asStateFlow()
 
     data class CallTaskStatus(
         val id: Long,
@@ -121,6 +125,7 @@ class AutoReplyOrchestrator(
         val isAppEnabled = repository.getConnectedApps()
             .any { it.packageName.equals(cleanPackage, ignoreCase = true) && it.enabled }
         if (!isAppEnabled) {
+            _lastAutomationStatus.value = "⏸️ $appName is paused in Connected Apps"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -131,6 +136,7 @@ class AutoReplyOrchestrator(
 
         val settings = resolveActiveSettings(settingsStore.currentSettings())
         if (settings.otpShieldEnabled && SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage(cleanText)) {
+            _lastAutomationStatus.value = "🛡️ OTP/Bank Shield protected $cleanContact"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -155,6 +161,7 @@ class AutoReplyOrchestrator(
         }
 
         if (!settings.masterAutoReplyEnabled) {
+            _lastAutomationStatus.value = "⏸️ Master Auto-Reply is OFF"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -164,7 +171,19 @@ class AutoReplyOrchestrator(
         }
 
         val existingThread = repository.getThread(threadId)
+        val contactReplyMode = existingThread?.replyMode ?: ContactReplyMode.DEFAULT
+        if (contactReplyMode == ContactReplyMode.SILENT) {
+            _lastAutomationStatus.value = "🤫 Silent Mode: did not reply to $cleanContact"
+            return AutoReplyResult(
+                threadId = threadId,
+                storedMessage = storedMessage,
+                actionTaken = ACTION_SKIPPED_SILENT,
+                note = "Silent Mode: $cleanContact is set to Off."
+            )
+        }
+
         if (existingThread?.isBlocked == true || isContactBlocked(cleanContact, settings.blockedContactsCsv)) {
+            _lastAutomationStatus.value = "🚫 Blocked contact: did not reply to $cleanContact"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -174,6 +193,7 @@ class AutoReplyOrchestrator(
         }
 
         if (settings.vipOnlyMode && existingThread?.isVip != true) {
+            _lastAutomationStatus.value = "⭐ VIP-Only Mode: skipped $cleanContact"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -183,6 +203,7 @@ class AutoReplyOrchestrator(
         }
 
         if (isGroup && settings.ignoreGroupChats) {
+            _lastAutomationStatus.value = "👥 Group chat ignored ($cleanContact)"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -193,6 +214,7 @@ class AutoReplyOrchestrator(
 
         val hour24 = Calendar.getInstance().apply { timeInMillis = timestamp }.get(Calendar.HOUR_OF_DAY)
         if (AgentRouter.isWithinQuietHours(settings, hour24)) {
+            _lastAutomationStatus.value = "🌙 Quiet Hours active: skipped $cleanContact"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -202,8 +224,9 @@ class AutoReplyOrchestrator(
         }
 
         val lastAutoReplyMs = settingsStore.getLastReplyTimestamp(threadId)
-        val isStalePreReply = lastAutoReplyMs > 0L && timestamp > 0L && timestamp <= lastAutoReplyMs
+        val isStalePreReply = lastAutoReplyMs > 0L && timestamp > 0L && timestamp <= (lastAutoReplyMs - 5_000L)
         if (isStalePreReply) {
+            _lastAutomationStatus.value = "⏱️ Skipped older notification from $cleanContact"
             return AutoReplyResult(
                 threadId = threadId,
                 storedMessage = storedMessage,
@@ -217,6 +240,7 @@ class AutoReplyOrchestrator(
             latestThreadBatchTokens[threadId] = myToken
             delay(settings.batchDelaySeconds * 1000L)
             if (latestThreadBatchTokens[threadId] != myToken) {
+                _lastAutomationStatus.value = "🔄 Batched message from $cleanContact"
                 return AutoReplyResult(
                     threadId = threadId,
                     storedMessage = storedMessage,
@@ -248,11 +272,17 @@ class AutoReplyOrchestrator(
             nowMs = System.currentTimeMillis()
         )
         val canLiveReply = hasReplyAction && RemoteInputCache.hasLiveReplyAction(threadId)
-        val shouldAutoSend = settings.autoSendGlobal &&
-            agent.autoSend &&
+        val wantsAutoSend = when (thread.replyMode) {
+            ContactReplyMode.AUTO -> true
+            ContactReplyMode.MANUAL -> false
+            ContactReplyMode.SILENT -> false
+            ContactReplyMode.DEFAULT -> settings.autoSendGlobal && agent.autoSend
+        }
+        val shouldAutoSend = wantsAutoSend &&
             canLiveReply &&
             remainingCooldown <= 0L
 
+        var liveReplyExpired = false
         if (shouldAutoSend) {
             val sentOk = RemoteInputCache.sendReply(context, threadId, suggestions.primaryReply)
             if (sentOk) {
@@ -267,6 +297,7 @@ class AutoReplyOrchestrator(
                     timestamp = replyTimestamp
                 )
                 _islandStatus.value = "Replied to $cleanContact"
+                _lastAutomationStatus.value = "✓ Auto-replied to $cleanContact ($appName)"
                 return AutoReplyResult(
                     threadId = threadId,
                     storedMessage = storedMessage,
@@ -274,6 +305,8 @@ class AutoReplyOrchestrator(
                     sentText = suggestions.primaryReply,
                     note = "${agent.emoji} ${agent.name} auto-replied (${style.label}, ${suggestions.providerUsed})."
                 )
+            } else {
+                liveReplyExpired = true
             }
         }
 
@@ -284,6 +317,13 @@ class AutoReplyOrchestrator(
             suggestions = suggestions
         )
         _islandStatus.value = "Draft for $cleanContact"
+        _lastAutomationStatus.value = when {
+            liveReplyExpired -> "⚠️ Live reply expired for $cleanContact; saved draft"
+            !wantsAutoSend -> "📝 Drafted for $cleanContact (Manual/Safe Draft Mode)"
+            !canLiveReply -> "⚠️ $cleanContact: no inline reply button on notification"
+            remainingCooldown > 0L -> "⏳ Cooldown (${remainingCooldown}s): drafted for $cleanContact"
+            else -> "📝 Drafted for $cleanContact"
+        }
         postDraftHelperNotification(
             context = context,
             threadId = threadId,
@@ -293,8 +333,10 @@ class AutoReplyOrchestrator(
             primaryDraft = suggestions.primaryReply
         )
         val reasonSuffix = when {
+            liveReplyExpired -> "live reply handle expired"
+            thread.replyMode == ContactReplyMode.MANUAL -> "Manual approval mode for $cleanContact"
             !settings.autoSendGlobal -> "Safe Draft Mode"
-            !agent.autoSend -> "${agent.name} requires approval"
+            !agent.autoSend && thread.replyMode != ContactReplyMode.AUTO -> "${agent.name} requires approval"
             remainingCooldown > 0L -> "auto-send cooldown (${remainingCooldown}s)"
             !canLiveReply -> "no live notification reply handle"
             else -> "saved for approval"
@@ -1090,7 +1132,8 @@ class AutoReplyOrchestrator(
             assignedAgentId = existingThread?.assignedAgentId,
             contactNotes = existingThread?.contactNotes.orEmpty(),
             isVip = existingThread?.isVip == true,
-            isBlocked = existingThread?.isBlocked == true
+            isBlocked = existingThread?.isBlocked == true,
+            replyMode = existingThread?.replyMode ?: ContactReplyMode.DEFAULT
         )
         val rowId = repository.insertMessageAndUpdateThread(threadToSave, message)
         return message.copy(id = rowId)
@@ -1360,6 +1403,7 @@ class AutoReplyOrchestrator(
         const val ACTION_APP_DISABLED = "APP_DISABLED"
         const val ACTION_SAVED_MASTER_OFF = "SAVED_MASTER_OFF"
         const val ACTION_SKIPPED_OTP_SHIELD = "SKIPPED_OTP_SHIELD"
+        const val ACTION_SKIPPED_SILENT = "SKIPPED_SILENT"
         const val ACTION_SKIPPED_BLOCKED = "SKIPPED_BLOCKED"
         const val ACTION_SKIPPED_NOT_VIP = "SKIPPED_NOT_VIP"
         const val ACTION_SKIPPED_GROUP = "SKIPPED_GROUP"

@@ -14,6 +14,7 @@ import com.friendpulse.ai.model.AppSettings
 import com.friendpulse.ai.model.AutomationStats
 import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConnectedApp
+import com.friendpulse.ai.model.ContactReplyMode
 import com.friendpulse.ai.model.ConversationThread
 import com.friendpulse.ai.model.EmojiLevel
 import com.friendpulse.ai.model.FollowUpReminder
@@ -81,6 +82,7 @@ data class MainUiState(
     val isCallMuted: Boolean = false,
     val callStartedAtMs: Long? = null,
     val callTasks: List<AutoReplyOrchestrator.CallTaskStatus> = emptyList(),
+    val lastAutomationStatus: String = "Waiting for incoming messages",
     val elevenLabsTestMessage: String? = null,
     val isTestingElevenLabs: Boolean = false,
     val followUps: List<FollowUpReminder> = emptyList(),
@@ -197,8 +199,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         dbSnapshot,
         controlState,
         voiceUiFlow,
-        orchestrator.callTasks
-    ) { settings, snapshot, controls, voiceUi, callTasks ->
+        combine(orchestrator.callTasks, orchestrator.lastAutomationStatus) { tasks, status ->
+            tasks to status
+        }
+    ) { settings, snapshot, controls, voiceUi, (callTasks, automationStatus) ->
         val effectiveAgentId = if (snapshot.agents.isNotEmpty() &&
             snapshot.agents.none { it.id == controls.selectedFriendAgentId }
         ) {
@@ -237,6 +241,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isCallMuted = voiceUi.isCallMuted,
             callStartedAtMs = voiceUi.callStartedAtMs,
             callTasks = callTasks,
+            lastAutomationStatus = automationStatus,
             elevenLabsTestMessage = controls.elevenLabsTestMessage,
             isTestingElevenLabs = controls.isTestingElevenLabs,
             followUps = snapshot.followUps,
@@ -577,6 +582,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.updateThreadPreferences(threadId, style, agentId)
             controlState.update {
                 it.copy(snackbarMessage = "Updated reply preferences for this contact.")
+            }
+        }
+    }
+
+    fun updateThreadReplyMode(threadId: String, mode: ContactReplyMode) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateThreadReplyMode(threadId, mode)
+            controlState.update {
+                it.copy(snackbarMessage = "Set reply mode for contact to ${mode.label}")
             }
         }
     }

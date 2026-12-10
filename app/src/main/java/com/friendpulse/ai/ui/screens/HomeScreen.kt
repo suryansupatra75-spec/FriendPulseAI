@@ -553,7 +553,11 @@ private fun HeroStatusCard(
                                 tint = if (masterOn) contentColor else MaterialTheme.colorScheme.onSecondaryContainer
                             )
                             Text(
-                                text = if (uiState.settings.autoSendGlobal) "Auto-Send" else "Draft Review",
+                                text = if (uiState.settings.autoSendGlobal) {
+                                    "Auto-Send Replies"
+                                } else {
+                                    "Manual Approval (Drafts)"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (masterOn) contentColor else MaterialTheme.colorScheme.onSecondaryContainer
                             )
@@ -583,6 +587,26 @@ private fun HeroStatusCard(
                         value = uiState.stats.pendingDrafts.toString(),
                         masterOn = masterOn,
                         modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Live automation status pill
+                Surface(
+                    color = if (masterOn) {
+                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = uiState.lastAutomationStatus,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (masterOn) contentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
             }

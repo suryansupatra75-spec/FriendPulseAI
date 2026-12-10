@@ -207,6 +207,23 @@ enum class OrbVisualStyle(val label: String) {
 }
 
 /**
+ * Per-contact auto-reply behavior override.
+ */
+enum class ContactReplyMode(val label: String) {
+    DEFAULT("Global"),
+    AUTO("Auto"),
+    MANUAL("Manual"),
+    SILENT("Off");
+
+    companion object {
+        fun fromName(name: String?, fallback: ContactReplyMode = DEFAULT): ContactReplyMode {
+            val cleaned = name?.trim().orEmpty()
+            return entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: fallback
+        }
+    }
+}
+
+/**
  * Supported AI backends, starting with the zero-cost offline fallback engine.
  */
 enum class AiProviderType(
@@ -306,7 +323,8 @@ data class ConversationThread(
     val assignedAgentId: String? = null,
     val contactNotes: String = "",
     val isVip: Boolean = false,
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val replyMode: ContactReplyMode = ContactReplyMode.DEFAULT
 )
 
 /**

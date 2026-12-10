@@ -45,6 +45,9 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
             seedBuiltInData(db)
             seedDefaultVoiceMacros(db)
         }
+        if (oldVersion < 3) {
+            addColumnIfMissing(db, TABLE_THREADS, COL_REPLY_MODE, "TEXT NOT NULL DEFAULT 'DEFAULT'")
+        }
     }
 
     /**
@@ -96,7 +99,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
                 $COL_ASSIGNED_AGENT_ID TEXT,
                 $COL_CONTACT_NOTES TEXT NOT NULL DEFAULT '',
                 $COL_IS_VIP INTEGER NOT NULL DEFAULT 0,
-                $COL_IS_BLOCKED INTEGER NOT NULL DEFAULT 0
+                $COL_IS_BLOCKED INTEGER NOT NULL DEFAULT 0,
+                $COL_REPLY_MODE TEXT NOT NULL DEFAULT 'DEFAULT'
             )
             """.trimIndent()
         )
@@ -276,7 +280,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DATABASE_NAME = "friendpulse.db"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 3
 
         const val TABLE_THREADS = "threads"
         const val TABLE_MESSAGES = "messages"
@@ -300,6 +304,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val COL_CONTACT_NOTES = "contact_notes"
         const val COL_IS_VIP = "is_vip"
         const val COL_IS_BLOCKED = "is_blocked"
+        const val COL_REPLY_MODE = "reply_mode"
 
         const val COL_THREAD_ID = "thread_id"
         const val COL_SENDER_NAME = "sender_name"
