@@ -318,7 +318,10 @@ class AutoReplyOrchestrator(
         )
         _islandStatus.value = "Draft for $cleanContact"
         _lastAutomationStatus.value = when {
-            liveReplyExpired -> "⚠️ Live reply expired for $cleanContact; saved draft"
+            liveReplyExpired -> {
+                val reason = RemoteInputCache.lastSendFailureReason ?: "expired"
+                "⚠️ Live reply failed for $cleanContact ($reason); saved draft"
+            }
             !wantsAutoSend -> "📝 Drafted for $cleanContact (Manual/Safe Draft Mode)"
             !canLiveReply -> "⚠️ $cleanContact: no inline reply button on notification"
             remainingCooldown > 0L -> "⏳ Cooldown (${remainingCooldown}s): drafted for $cleanContact"

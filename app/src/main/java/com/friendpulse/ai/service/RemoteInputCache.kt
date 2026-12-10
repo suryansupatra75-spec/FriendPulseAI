@@ -1,5 +1,6 @@
 package com.friendpulse.ai.service
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.RemoteInput
@@ -33,6 +34,9 @@ object RemoteInputCache {
 
     private val cache = ConcurrentHashMap<String, CachedReplyAction>()
     private val sentReplyTimestamps = ConcurrentHashMap<String, Long>()
+    @Volatile
+    var lastSendFailureReason: String? = null
+        private set
 
     fun put(
         threadId: String,
@@ -108,17 +112,29 @@ object RemoteInputCache {
         }
 
         val appContext = context.applicationContext ?: context
+        lastSendFailureReason = null
         return try {
-            pendingIntent.send(appContext, 0, replyIntent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                    .toBundle()
+                pendingIntent.send(appContext, 0, replyIntent, null, null, null, options)
+            } else {
+                pendingIntent.send(appContext, 0, replyIntent)
+            }
             // Single-use PendingIntent guard: remove immediately so it can never be reused/replayed.
             cache.remove(threadId, entry)
             true
         } catch (e: PendingIntent.CanceledException) {
             Log.w(TAG, "Cached reply PendingIntent canceled for thread=$threadId", e)
+            lastSendFailureReason = "Notification reply expired/canceled"
             cache.remove(threadId, entry)
             false
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to fire RemoteInput reply for thread=$threadId", t)
+            lastSendFailureReason = t.javaClass.simpleName + ": " + (t.message ?: "send error")
             false
         }
     }

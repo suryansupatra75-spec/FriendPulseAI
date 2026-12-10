@@ -98,11 +98,11 @@ class AutoFriendNotificationService : NotificationListenerService() {
                     }
 
                     val threadId = ConnectedAppsCatalog.makeThreadId(pkg, extracted.contactName)
-                    if (isDuplicateWithinWindow(sbnKey, threadId, extracted.text)) {
+                    val replyAction = extracted.replyAction
+                    if (isDuplicateWithinWindow(sbnKey, threadId, extracted.text, replyAction != null)) {
                         return@launch
                     }
 
-                    val replyAction = extracted.replyAction
                     if (replyAction != null) {
                         RemoteInputCache.put(
                             threadId = threadId,
@@ -306,7 +306,7 @@ class AutoFriendNotificationService : NotificationListenerService() {
             }
         }
 
-        val contactName = if (isGroup) {
+        val rawContactName = if (isGroup) {
             convTitle
                 .ifEmpty { extraTitle }
                 .ifEmpty { "Group Chat" }
@@ -317,16 +317,32 @@ class AutoFriendNotificationService : NotificationListenerService() {
                 .ifEmpty { "Unknown Contact" }
         }
 
-        if (isGenericOrSelfTitle(contactName)) return null
+        var contactName = rawContactName
+        var resolvedRawText = rawMessageText
+        if (isGenericOrSelfTitle(contactName)) {
+            val colonIdx = rawMessageText.indexOf(": ")
+            if (colonIdx in 1..40 && messagingStyle == null) {
+                val parsedSender = rawMessageText.substring(0, colonIdx).trim()
+                val parsedBody = rawMessageText.substring(colonIdx + 2).trim()
+                if (parsedSender.isNotEmpty() && parsedBody.isNotEmpty() && !isGenericOrSelfTitle(parsedSender)) {
+                    contactName = parsedSender
+                    resolvedRawText = parsedBody
+                } else {
+                    return null
+                }
+            } else {
+                return null
+            }
+        }
 
         val finalText = if (isGroup &&
             styleSender.isNotEmpty() &&
             !styleSender.equals(contactName, ignoreCase = true) &&
-            !rawMessageText.startsWith("$styleSender:")
+            !resolvedRawText.startsWith("$styleSender:")
         ) {
-            "$styleSender: $rawMessageText"
+            "$styleSender: $resolvedRawText"
         } else {
-            rawMessageText
+            resolvedRawText
         }
 
         if (isSelfOrStatusText(finalText)) return null
@@ -402,7 +418,8 @@ class AutoFriendNotificationService : NotificationListenerService() {
     private fun isDuplicateWithinWindow(
         sbnKey: String,
         threadId: String,
-        text: String
+        text: String,
+        hasReplyAction: Boolean
     ): Boolean {
         val now = System.currentTimeMillis()
         val normalizedText = text.trim().replace(WHITESPACE_REGEX, " ").lowercase(Locale.ROOT)
@@ -413,9 +430,9 @@ class AutoFriendNotificationService : NotificationListenerService() {
             pruneOldFingerprints(now)
             val prevSbn = if (sbnKeyNorm.isNotEmpty()) recentFingerprints[sbnFingerprint] else null
             val prevThread = recentFingerprints[threadFingerprint]
-            if ((prevSbn != null && (now - prevSbn) < DEDUP_WINDOW_MS) ||
+            val seenRecently = (prevSbn != null && (now - prevSbn) < DEDUP_WINDOW_MS) ||
                 (prevThread != null && (now - prevThread) < DEDUP_WINDOW_MS)
-            ) {
+            if (seenRecently && !(hasReplyAction && !RemoteInputCache.hasLiveReplyAction(threadId))) {
                 return true
             }
             if (sbnKeyNorm.isNotEmpty()) {
