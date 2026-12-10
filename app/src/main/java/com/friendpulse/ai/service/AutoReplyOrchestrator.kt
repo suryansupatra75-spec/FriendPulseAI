@@ -235,11 +235,41 @@ class AutoReplyOrchestrator(
             )
         }
 
-        if (settings.batchDelaySeconds > 0) {
-            val myToken = batchTokenCounter.incrementAndGet()
-            latestThreadBatchTokens[threadId] = myToken
-            delay(settings.batchDelaySeconds * 1000L)
-            if (latestThreadBatchTokens[threadId] != myToken) {
+        val myToken = if (settings.batchDelaySeconds > 0) {
+            batchTokenCounter.incrementAndGet().also { token ->
+                latestThreadBatchTokens[threadId] = token
+            }
+        } else {
+            null
+        }
+
+        val prepared = try {
+            if (myToken != null) {
+                delay(settings.batchDelaySeconds * 1000L)
+                if (latestThreadBatchTokens[threadId] != myToken) {
+                    _lastAutomationStatus.value = "🔄 Batched message from $cleanContact"
+                    return AutoReplyResult(
+                        threadId = threadId,
+                        storedMessage = storedMessage,
+                        actionTaken = ACTION_BATCHED_MERGED,
+                        note = "Merged into newer incoming message from $cleanContact."
+                    )
+                }
+            }
+
+            val result = prepareReplySuggestions(
+                settings = settings,
+                threadId = threadId,
+                packageName = cleanPackage,
+                appName = appName,
+                contactName = cleanContact,
+                incomingText = cleanText,
+                isGroup = isGroup,
+                timestamp = timestamp,
+                excludeMessageId = storedMessage.id
+            )
+
+            if (myToken != null && latestThreadBatchTokens[threadId] != myToken) {
                 _lastAutomationStatus.value = "🔄 Batched message from $cleanContact"
                 return AutoReplyResult(
                     threadId = threadId,
@@ -248,19 +278,12 @@ class AutoReplyOrchestrator(
                     note = "Merged into newer incoming message from $cleanContact."
                 )
             }
+            result
+        } finally {
+            if (myToken != null) {
+                latestThreadBatchTokens.remove(threadId, myToken)
+            }
         }
-
-        val prepared = prepareReplySuggestions(
-            settings = settings,
-            threadId = threadId,
-            packageName = cleanPackage,
-            appName = appName,
-            contactName = cleanContact,
-            incomingText = cleanText,
-            isGroup = isGroup,
-            timestamp = timestamp,
-            excludeMessageId = storedMessage.id
-        )
         val thread = prepared.thread
         val agent = prepared.agent
         val style = prepared.style
@@ -1130,7 +1153,7 @@ class AutoReplyOrchestrator(
             isGroup = isGroup,
             lastMessagePreview = incomingText.take(160),
             lastTimestamp = timestamp,
-            unreadCount = 1,
+            unreadCount = (existingThread?.unreadCount ?: 0) + 1,
             preferredStyle = existingThread?.preferredStyle,
             assignedAgentId = existingThread?.assignedAgentId,
             contactNotes = existingThread?.contactNotes.orEmpty(),

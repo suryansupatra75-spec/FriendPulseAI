@@ -104,9 +104,11 @@ object ScreenActionParser {
             return null
         }
 
-        val lower = cleaned.lowercase(Locale.ROOT)
+        val commandText = cleaned.trimEnd('?', '!', '.').trim()
+        if (commandText.isEmpty()) return null
+
+        val lower = commandText.lowercase(Locale.ROOT)
             .replace(WHITESPACE_REGEX, " ")
-            .trimEnd('?', '!', '.')
             .trim()
 
         // 1. Read screen
@@ -121,28 +123,28 @@ object ScreenActionParser {
         parseScroll(lower)?.let { return it }
 
         // 4. Search inside an app ("open YouTube and search lofi music" / "search lofi music on YouTube")
-        OPEN_AND_SEARCH_ENGLISH_REGEX.matchEntire(cleaned)?.let { match ->
+        OPEN_AND_SEARCH_ENGLISH_REGEX.matchEntire(commandText)?.let { match ->
             val app = match.groupValues[1].trim()
             val query = stripOuterQuotes(match.groupValues[2].trim())
             if (app.isNotEmpty() && query.isNotEmpty()) {
                 return ScreenCommand.SearchInApp(appQuery = app, searchQuery = query)
             }
         }
-        OPEN_AND_SEARCH_HINGLISH_REGEX.matchEntire(cleaned)?.let { match ->
+        OPEN_AND_SEARCH_HINGLISH_REGEX.matchEntire(commandText)?.let { match ->
             val app = match.groupValues[1].trim()
             val query = stripOuterQuotes(match.groupValues[2].trim())
             if (app.isNotEmpty() && query.isNotEmpty()) {
                 return ScreenCommand.SearchInApp(appQuery = app, searchQuery = query)
             }
         }
-        SEARCH_ON_APP_REGEX.matchEntire(cleaned)?.let { match ->
+        SEARCH_ON_APP_REGEX.matchEntire(commandText)?.let { match ->
             val query = stripOuterQuotes(match.groupValues[1].trim())
             val app = match.groupValues[2].trim()
             if (query.isNotEmpty() && app.isNotEmpty()) {
                 return ScreenCommand.SearchInApp(appQuery = app, searchQuery = query)
             }
         }
-        SEARCH_DIRECT_REGEX.matchEntire(cleaned)?.let { match ->
+        SEARCH_DIRECT_REGEX.matchEntire(commandText)?.let { match ->
             val query = stripOuterQuotes(match.groupValues[1].trim())
             if (query.isNotEmpty()) {
                 return ScreenCommand.SearchInApp(appQuery = null, searchQuery = query)
@@ -150,28 +152,28 @@ object ScreenActionParser {
         }
 
         // 5. Open app
-        OPEN_APP_ENGLISH_REGEX.matchEntire(cleaned)?.let { match ->
-            val app = match.groupValues[1].trim().trimEnd('.', '!', '?')
+        OPEN_APP_ENGLISH_REGEX.matchEntire(commandText)?.let { match ->
+            val app = match.groupValues[1].trim()
             if (app.isNotEmpty() && app.lowercase(Locale.ROOT) !in NON_APP_OPEN_TARGETS) {
                 return ScreenCommand.OpenApp(app)
             }
         }
-        OPEN_APP_HINGLISH_REGEX.matchEntire(cleaned)?.let { match ->
-            val app = match.groupValues[1].trim().trimEnd('.', '!', '?')
+        OPEN_APP_HINGLISH_REGEX.matchEntire(commandText)?.let { match ->
+            val app = match.groupValues[1].trim()
             if (app.isNotEmpty() && app.lowercase(Locale.ROOT) !in NON_APP_OPEN_TARGETS) {
                 return ScreenCommand.OpenApp(app)
             }
         }
 
         // 6. Tap / Click target
-        TAP_ENGLISH_REGEX.matchEntire(cleaned)?.let { match ->
-            val target = stripOuterQuotes(match.groupValues[1].trim().trimEnd('.', '!', '?'))
+        TAP_ENGLISH_REGEX.matchEntire(commandText)?.let { match ->
+            val target = stripOuterQuotes(match.groupValues[1].trim())
             if (target.isNotEmpty()) {
                 return ScreenCommand.TapTarget(target)
             }
         }
-        TAP_HINGLISH_REGEX.matchEntire(cleaned)?.let { match ->
-            val target = stripOuterQuotes(match.groupValues[1].trim().trimEnd('.', '!', '?'))
+        TAP_HINGLISH_REGEX.matchEntire(commandText)?.let { match ->
+            val target = stripOuterQuotes(match.groupValues[1].trim())
             if (target.isNotEmpty()) {
                 return ScreenCommand.TapTarget(target)
             }

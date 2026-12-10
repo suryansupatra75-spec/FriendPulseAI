@@ -132,7 +132,7 @@ object OfflineFriendBrain {
         val cleanedMsg = userMessage.trim()
         val lower = cleanedMsg.lowercase(Locale.ROOT)
         val isFirstTurn = history.none { !it.isUser }
-        val targetLang = resolveTargetLanguage(languageMode, cleanedMsg, emptyList())
+        val targetLang = resolveTargetLanguage(languageMode, cleanedMsg, referencedHistory)
 
         if (referencedThread != null) {
             return buildMemoryAwareFriendReply(
@@ -303,6 +303,9 @@ object OfflineFriendBrain {
             }
             containsAny(lower, "शुक्रिया", "धन्यवाद") -> {
                 "हमेशा साथ हूँ $userFirstName! जब भी बात करनी हो या किसी मैसेज का जवाब सोचना हो, बेझिझक पूछना।"
+            }
+            isPureGreeting(lower) -> {
+                "नमस्ते $userFirstName! ${agent.emoji} कैसे हो? बताओ आज क्या बात करनी है या किसी चैट का जवाब सोचना है?"
             }
             cleanedMsg.endsWith("?") -> {
                 "${intro}अच्छा सवाल है! थोड़ा और संदर्भ बताओ ताकि मैं तुम्हें बिल्कुल सही सुझाव दे सकूँ।"

@@ -63,6 +63,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -415,6 +416,7 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeroStatusCard(
     uiState: MainUiState,
@@ -493,10 +495,10 @@ private fun HeroStatusCard(
                 }
 
                 // Active Free AI + Delivery Mode badges
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         color = if (masterOn) {
@@ -1168,6 +1170,7 @@ private fun FloatingAiOverlayCard(
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickStatusModesCard(
     activeMode: QuickStatusMode,
@@ -1198,9 +1201,9 @@ private fun QuickStatusModesCard(
                 fontWeight = FontWeight.Bold
             )
 
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 durations.forEach { (mins, label) ->
                     FilterChip(
@@ -1456,7 +1459,7 @@ private fun ConnectedAppsSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Connected Messaging Apps",
                         style = MaterialTheme.typography.titleMedium,
@@ -1525,11 +1528,18 @@ private fun QuickLiveSimulatorCard(
         }
     }
 
+    var userSelectedApp by remember { mutableStateOf(false) }
     var selectedPkg by remember {
         mutableStateOf(
             selectableApps.firstOrNull { it.enabled }?.packageName
                 ?: selectableApps.first().packageName
         )
+    }
+    LaunchedEffect(selectableApps) {
+        if (!userSelectedApp || selectableApps.none { it.packageName == selectedPkg }) {
+            selectedPkg = selectableApps.firstOrNull { it.enabled }?.packageName
+                ?: selectableApps.first().packageName
+        }
     }
     var contactName by remember { mutableStateOf("Maya Lin") }
     var testMessage by remember { mutableStateOf("Hey where are you?") }
@@ -1579,7 +1589,10 @@ private fun QuickLiveSimulatorCard(
                 items(selectableApps, key = { it.packageName }) { app ->
                     FilterChip(
                         selected = selectedPkg == app.packageName,
-                        onClick = { selectedPkg = app.packageName },
+                        onClick = {
+                            userSelectedApp = true
+                            selectedPkg = app.packageName
+                        },
                         label = { Text(app.displayName) }
                     )
                 }

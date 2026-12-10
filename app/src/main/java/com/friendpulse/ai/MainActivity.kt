@@ -27,8 +27,6 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         if (granted && ::mainViewModel.isInitialized) {
             mainViewModel.startLiveCall()
-        } else if (::mainViewModel.isInitialized) {
-            mainViewModel.startLiveCall()
         }
     }
 

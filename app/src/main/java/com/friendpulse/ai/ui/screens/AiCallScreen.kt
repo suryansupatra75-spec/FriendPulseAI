@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,8 +29,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CallEnd
@@ -154,7 +158,7 @@ fun AiCallScreen(
         )
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(callGradient)
@@ -162,6 +166,12 @@ fun AiCallScreen(
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 16.dp)
     ) {
+        val isCompactHeight = maxHeight < 620.dp
+        val orbBoxSize = if (isCompactHeight) 128.dp else 182.dp
+        val orbCanvasSize = if (isCompactHeight) 122.dp else 174.dp
+        val orbInnerSize = if (isCompactHeight) 84.dp else 118.dp
+        val orbEmojiSize = if (isCompactHeight) 36.sp else 52.sp
+
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -224,16 +234,16 @@ fun AiCallScreen(
             // Center: Pulsing Avatar + Status + Heard Caption
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.padding(vertical = 8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 14.dp),
+                modifier = Modifier.padding(vertical = if (isCompactHeight) 4.dp else 8.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(182.dp)
+                    modifier = Modifier.size(orbBoxSize)
                 ) {
                     Canvas(
                         modifier = Modifier
-                            .size(174.dp)
+                            .size(orbCanvasSize)
                             .graphicsLayer {
                                 scaleX = circleScale
                                 scaleY = circleScale
@@ -274,12 +284,12 @@ fun AiCallScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .size(118.dp)
+                            .size(orbInnerSize)
                             .clip(CircleShape)
                             .background(Color(0xFF090418)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = activeAgent.emoji, fontSize = 52.sp)
+                        Text(text = activeAgent.emoji, fontSize = orbEmojiSize)
                     }
                 }
 
@@ -385,6 +395,7 @@ fun AiCallScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .heightIn(min = 84.dp)
                 ) {
                     if (recentTranscript.isEmpty()) {
                         Box(
@@ -552,7 +563,12 @@ fun AiCallScreen(
             onDismissRequest = { showAgentPicker = false },
             title = { Text("Switch AI Friend on Call") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     uiState.agents.forEach { agent ->
                         val selected = agent.id == activeAgent.id
                         Card(

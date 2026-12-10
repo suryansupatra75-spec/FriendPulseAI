@@ -32,6 +32,7 @@ import com.friendpulse.ai.service.FriendPulseAccessibilityService
 import com.friendpulse.ai.service.NotificationAccessHelper
 import com.friendpulse.ai.service.RemoteInputCache
 import com.friendpulse.ai.voice.VoiceState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -110,7 +111,6 @@ private data class DbSnapshot(
     val threads: List<ConversationThread> = emptyList(),
     val selectedThread: ConversationThread? = null,
     val selectedThreadMessages: List<ChatMessage> = emptyList(),
-    val selectedThreadHasLiveReply: Boolean = false,
     val agents: List<AiAgent> = emptyList(),
     val referencedThread: ConversationThread? = null,
     val friendChatEntries: List<FriendChatEntry> = emptyList(),
@@ -121,6 +121,7 @@ private data class DbSnapshot(
 private data class ControlState(
     val activeTab: AppTab = AppTab.HOME,
     val selectedThreadId: String? = null,
+    val selectedThreadHasLiveReply: Boolean = false,
     val selectedFriendAgentId: String = "agent_buddy",
     val referencedThreadId: String? = null,
     val hasNotificationAccess: Boolean = false,
@@ -221,7 +222,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedThreadId = controls.selectedThreadId,
             selectedThread = snapshot.selectedThread,
             selectedThreadMessages = snapshot.selectedThreadMessages,
-            selectedThreadHasLiveReply = snapshot.selectedThreadHasLiveReply,
+            selectedThreadHasLiveReply = controls.selectedThreadHasLiveReply,
             selectedThreadSuggestions = controls.selectedThreadSuggestions,
             agents = snapshot.agents,
             selectedFriendAgentId = effectiveAgentId,
@@ -300,7 +301,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val thread = selectedThreadId?.let { repository.getThread(it) }
             val messages = selectedThreadId?.let { repository.getMessagesForThread(it, limit = 80) }.orEmpty()
-            val hasLiveReply = selectedThreadId?.let { RemoteInputCache.hasLiveReplyAction(it) } ?: false
             val referenced = referencedThreadId?.let { repository.getThread(it) }
             val friendEntries = repository.getFriendChatEntries(friendSessionKey(resolvedAgentId), limit = 60)
             val followUps = repository.getFollowUps(includeCompleted = false)
@@ -313,7 +313,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 threads = repository.getAllThreads(),
                 selectedThread = thread,
                 selectedThreadMessages = messages,
-                selectedThreadHasLiveReply = hasLiveReply,
                 agents = agents,
                 referencedThread = referenced,
                 friendChatEntries = friendEntries,
@@ -346,6 +345,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         controlState.update {
             it.copy(
+                selectedThreadHasLiveReply = liveReply,
                 hasNotificationAccess = notifAccess,
                 hasPostNotificationsPermission = postNotifGranted,
                 isIgnoringBatteryOptimizations = ignoringBattery,
@@ -353,7 +353,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasAccessibilityAccess = accessibilityGranted
             )
         }
-        dbSnapshot.update { it.copy(selectedThreadHasLiveReply = liveReply) }
     }
 
     fun openNotificationSettings() {
@@ -477,11 +476,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     "Saved reply for ${draft.contactName} (live notification reply expired)."
                 }
-                controlState.update { it.copy(isBusy = false, snackbarMessage = feedback) }
+                controlState.update { it.copy(snackbarMessage = feedback) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 controlState.update {
-                    it.copy(isBusy = false, snackbarMessage = "Could not send draft: ${e.message ?: "error"}")
+                    it.copy(snackbarMessage = "Could not send draft: ${e.message ?: "error"}")
                 }
+            } finally {
+                controlState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -527,19 +530,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 controlState.update {
                     it.copy(
-                        isSimulating = false,
                         lastSimulationResult = result,
                         statusBanner = summary,
                         snackbarMessage = summary
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 controlState.update {
                     it.copy(
-                        isSimulating = false,
                         snackbarMessage = "Simulation error: ${e.message ?: "unexpected error"}"
                     )
                 }
+            } finally {
+                controlState.update { it.copy(isSimulating = false) }
             }
         }
     }
@@ -556,10 +561,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openThread(threadId: String) {
+        val hasLiveReply = RemoteInputCache.hasLiveReplyAction(threadId)
         controlState.update {
             it.copy(
                 activeTab = AppTab.CHATS,
                 selectedThreadId = threadId,
+                selectedThreadHasLiveReply = hasLiveReply,
                 selectedThreadSuggestions = null
             )
         }
@@ -572,6 +579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         controlState.update {
             it.copy(
                 selectedThreadId = null,
+                selectedThreadHasLiveReply = false,
                 selectedThreadSuggestions = null
             )
         }
@@ -604,7 +612,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 controlState.update {
                     it.copy(
-                        isGeneratingSuggestions = false,
                         selectedThreadSuggestions = suggestions,
                         snackbarMessage = if (suggestions == null) {
                             "Could not generate suggestions for this thread."
@@ -613,13 +620,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 controlState.update {
                     it.copy(
-                        isGeneratingSuggestions = false,
                         snackbarMessage = "Failed to generate suggestions: ${e.message ?: "error"}"
                     )
                 }
+            } finally {
+                controlState.update { it.copy(isGeneratingSuggestions = false) }
             }
         }
     }
@@ -640,15 +650,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 controlState.update {
                     it.copy(
-                        isBusy = false,
                         selectedThreadSuggestions = null,
                         snackbarMessage = msg
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 controlState.update {
-                    it.copy(isBusy = false, snackbarMessage = "Failed to send reply: ${e.message ?: "error"}")
+                    it.copy(snackbarMessage = "Failed to send reply: ${e.message ?: "error"}")
                 }
+            } finally {
+                controlState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -698,19 +711,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         context = appContext
                     )
                 }
-                controlState.update { it.copy(isSendingFriendChat = false) }
                 if (settingsStore.currentSettings().voiceAutoSpeakTextReplies &&
                     !voiceController.continuousMode.value
                 ) {
                     voiceController.speakText(aiEntry.text)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 controlState.update {
                     it.copy(
-                        isSendingFriendChat = false,
                         snackbarMessage = "Could not send message: ${e.message ?: "error"}"
                     )
                 }
+            } finally {
+                controlState.update { it.copy(isSendingFriendChat = false) }
             }
         }
     }
@@ -822,30 +837,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             controlState.update {
                 it.copy(isTestingElevenLabs = true, elevenLabsTestMessage = null)
             }
-            val result = withContext(Dispatchers.IO) {
-                elevenLabsClient.testVoiceKey(s.elevenLabsApiKey, s.elevenLabsVoiceId)
-            }
-            result.fold(
-                onSuccess = { msg ->
-                    controlState.update {
-                        it.copy(
-                            isTestingElevenLabs = false,
-                            elevenLabsTestMessage = msg,
-                            snackbarMessage = "ElevenLabs voice verified!"
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    val errMsg = error.message ?: "Voice key test failed"
-                    controlState.update {
-                        it.copy(
-                            isTestingElevenLabs = false,
-                            elevenLabsTestMessage = errMsg,
-                            snackbarMessage = "ElevenLabs test failed: $errMsg"
-                        )
-                    }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    elevenLabsClient.testVoiceKey(s.elevenLabsApiKey, s.elevenLabsVoiceId)
                 }
-            )
+                result.fold(
+                    onSuccess = { msg ->
+                        controlState.update {
+                            it.copy(
+                                elevenLabsTestMessage = msg,
+                                snackbarMessage = "ElevenLabs voice verified!"
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        val errMsg = error.message ?: "Voice key test failed"
+                        controlState.update {
+                            it.copy(
+                                elevenLabsTestMessage = errMsg,
+                                snackbarMessage = "ElevenLabs test failed: $errMsg"
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                controlState.update { it.copy(isTestingElevenLabs = false) }
+            }
         }
     }
 
@@ -897,32 +916,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     connectionTestSuccess = null
                 )
             }
-            val result = withContext(Dispatchers.IO) {
-                aiClient.testConnection(currentSettings)
-            }
-            result.fold(
-                onSuccess = { message ->
-                    controlState.update {
-                        it.copy(
-                            isTestingConnection = false,
-                            connectionTestSuccess = true,
-                            connectionTestMessage = message,
-                            snackbarMessage = "AI connection check passed!"
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    val msg = error.message ?: "Connection failed"
-                    controlState.update {
-                        it.copy(
-                            isTestingConnection = false,
-                            connectionTestSuccess = false,
-                            connectionTestMessage = msg,
-                            snackbarMessage = "AI check failed: $msg"
-                        )
-                    }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    aiClient.testConnection(currentSettings)
                 }
-            )
+                result.fold(
+                    onSuccess = { message ->
+                        controlState.update {
+                            it.copy(
+                                connectionTestSuccess = true,
+                                connectionTestMessage = message,
+                                snackbarMessage = "AI connection check passed!"
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        val msg = error.message ?: "Connection failed"
+                        controlState.update {
+                            it.copy(
+                                connectionTestSuccess = false,
+                                connectionTestMessage = msg,
+                                snackbarMessage = "AI check failed: $msg"
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                controlState.update { it.copy(isTestingConnection = false) }
+            }
         }
     }
 
@@ -989,17 +1012,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 controlState.update {
                     it.copy(
-                        isGeneratingCatchUp = false,
                         dailyCatchUpText = digest
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 controlState.update {
                     it.copy(
-                        isGeneratingCatchUp = false,
                         snackbarMessage = "Could not build catch-up: ${e.message ?: "error"}"
                     )
                 }
+            } finally {
+                controlState.update { it.copy(isGeneratingCatchUp = false) }
             }
         }
     }
@@ -1095,22 +1120,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             controlState.update { it.copy(snackbarMessage = "Paste backup JSON first.") }
             return
         }
+        if (controlState.value.isBusy) return
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                repository.importBackupJson(cleaned)
-            }
-            result.fold(
-                onSuccess = { count ->
-                    controlState.update {
-                        it.copy(snackbarMessage = "Imported $count items from backup!")
-                    }
-                },
-                onFailure = { error ->
-                    controlState.update {
-                        it.copy(snackbarMessage = "Import failed: ${error.message ?: "invalid JSON"}")
-                    }
+            controlState.update { it.copy(isBusy = true) }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    repository.importBackupJson(cleaned, settingsStore)
                 }
-            )
+                result.fold(
+                    onSuccess = { count ->
+                        controlState.update {
+                            it.copy(snackbarMessage = "Imported $count items from backup!")
+                        }
+                    },
+                    onFailure = { error ->
+                        controlState.update {
+                            it.copy(snackbarMessage = "Import failed: ${error.message ?: "invalid JSON"}")
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                controlState.update {
+                    it.copy(snackbarMessage = "Import failed: ${e.message ?: "unexpected error"}")
+                }
+            } finally {
+                controlState.update { it.copy(isBusy = false) }
+            }
         }
     }
 

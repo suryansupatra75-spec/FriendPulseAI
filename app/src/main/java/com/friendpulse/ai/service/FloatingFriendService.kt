@@ -2,6 +2,7 @@ package com.friendpulse.ai.service
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -26,6 +27,7 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -149,12 +151,14 @@ class FloatingFriendService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!startForegroundCompat()) {
+            return START_NOT_STICKY
+        }
+
         if (intent?.action == ACTION_STOP) {
             closeOverlayService()
             return START_NOT_STICKY
         }
-
-        startForegroundCompat()
 
         if (!Settings.canDrawOverlays(this)) {
             Log.w(TAG, "Overlay permission missing; stopping FloatingFriendService")
@@ -182,11 +186,15 @@ class FloatingFriendService : Service() {
         if (!isExpanded && !hasUserDragged) {
             positionForCollapsedMode()
         }
-        attachOverlayIfNeeded()
+        if (!attachOverlayIfNeeded()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startStateObservers(app)
         applyModeAppearance()
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -211,7 +219,7 @@ class FloatingFriendService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundCompat() {
+    private fun startForegroundCompat(): Boolean {
         ensureChannel()
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(
@@ -248,14 +256,27 @@ class FloatingFriendService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIF_ID, notification)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIF_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            true
+        } catch (t: Throwable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && t is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "Foreground service start not allowed on API 31+", t)
+            } else if (t is SecurityException) {
+                Log.w(TAG, "SecurityException starting foreground overlay service", t)
+            } else {
+                Log.e(TAG, "Unable to start foreground overlay service", t)
+            }
+            stopSelf()
+            false
         }
     }
 
@@ -310,13 +331,15 @@ class FloatingFriendService : Service() {
         }
     }
 
-    private fun attachOverlayIfNeeded() {
-        if (overlayAttached) return
-        try {
+    private fun attachOverlayIfNeeded(): Boolean {
+        if (overlayAttached) return true
+        return try {
             windowManager.addView(rootFrame, layoutParams)
             overlayAttached = true
+            true
         } catch (t: Throwable) {
             Log.e(TAG, "Unable to add overlay view", t)
+            false
         }
     }
 
@@ -654,11 +677,16 @@ class FloatingFriendService : Service() {
         val maxX = (metrics.widthPixels - bubbleWidth - dp(8)).coerceAtLeast(dp(8))
         speechBubbleParams.x = centeredX.coerceIn(dp(8), maxX)
 
+        speechBubbleFrame.measure(
+            View.MeasureSpec.makeMeasureSpec(bubbleWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val bubbleHeight = speechBubbleFrame.measuredHeight.coerceAtLeast(dp(44))
         val belowY = layoutParams.y + anchorHeight + dp(8)
-        speechBubbleParams.y = if (belowY + dp(80) < metrics.heightPixels) {
+        speechBubbleParams.y = if (belowY + bubbleHeight < metrics.heightPixels - dp(8)) {
             belowY
         } else {
-            (layoutParams.y - dp(80)).coerceAtLeast(dp(8))
+            (layoutParams.y - bubbleHeight - dp(8)).coerceAtLeast(dp(8))
         }
     }
 
@@ -807,7 +835,8 @@ class FloatingFriendService : Service() {
             collapsedPillView.visibility = View.GONE
             collapsedOrbView.visibility = View.GONE
             expandedCardView.visibility = View.VISIBLE
-            layoutParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            layoutParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         }
         clampParamsToScreen()
         if (overlayAttached) {
@@ -821,6 +850,7 @@ class FloatingFriendService : Service() {
 
     private fun expandPanel() {
         if (isExpanded) return
+        hideSpeechBubbleImmediately()
         isExpanded = true
         val screenWidth = resources.displayMetrics.widthPixels
         if (layoutParams.x + dp(EXPANDED_WIDTH_DP) > screenWidth - dp(8)) {
@@ -955,7 +985,28 @@ class FloatingFriendService : Service() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun buildOverlayViews() {
-        rootFrame = FrameLayout(this)
+        rootFrame = object : FrameLayout(this) {
+            override fun onTouchEvent(event: MotionEvent?): Boolean {
+                if (isExpanded && event?.action == MotionEvent.ACTION_OUTSIDE) {
+                    collapsePanel()
+                    return true
+                }
+                return super.onTouchEvent(event)
+            }
+
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (isExpanded &&
+                    event.keyCode == KeyEvent.KEYCODE_BACK &&
+                    event.action == KeyEvent.ACTION_UP
+                ) {
+                    collapsePanel()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            isFocusableInTouchMode = true
+        }
 
         // 1. Collapsed iPhone-style Morphing Dynamic Island Pill
         currentIslandWidthPx = dp(ISLAND_IDLE_WIDTH_DP)

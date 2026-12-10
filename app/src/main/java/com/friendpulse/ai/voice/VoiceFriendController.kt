@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
@@ -74,6 +76,9 @@ class VoiceFriendController(
     val currentSpokenText: StateFlow<String> = _currentSpokenText.asStateFlow()
 
     private val elevenLabsClient = ElevenLabsTtsClient()
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var speechToken = 0L
 
     private data class QueuedSpeech(
         val rawText: String,
@@ -121,22 +126,26 @@ class VoiceFriendController(
         spokenCallMode: Boolean = true,
         onTranscript: suspend (String) -> String
     ) {
-        _isMuted.value = false
-        _callStartedAtMs.value = System.currentTimeMillis()
+        runOnMain {
+            _isMuted.value = false
+            _callStartedAtMs.value = System.currentTimeMillis()
+        }
         startContinuousVoice(spokenCallMode = spokenCallMode, onTranscript = onTranscript)
     }
 
     fun endCallSession() {
-        _callStartedAtMs.value = null
-        _isMuted.value = false
-        fastCallVoiceMode = false
+        runOnMain {
+            _callStartedAtMs.value = null
+            _isMuted.value = false
+            fastCallVoiceMode = false
+        }
         stopVoice(speakGoodbye = false)
     }
 
     fun toggleMute(): Boolean {
         val nextMuted = !_isMuted.value
-        _isMuted.value = nextMuted
         runOnMain {
+            _isMuted.value = nextMuted
             if (nextMuted) {
                 cancelScheduledRestart()
                 destroyRecognizer()
@@ -166,6 +175,7 @@ class VoiceFriendController(
         onTranscript: suspend (String) -> String
     ) {
         runOnMain {
+            ttsFailed = false
             if (!hasRecordAudioPermission()) {
                 _continuousMode.value = false
                 _callStartedAtMs.value = null
@@ -220,6 +230,7 @@ class VoiceFriendController(
                     scheduleRestartListening(myToken, POST_TTS_RESTART_DELAY_MS)
                 } else if (!_continuousMode.value && sessionToken == myToken) {
                     _voiceState.value = VoiceState.IDLE
+                    abandonTransientAudioFocus()
                 }
                 onComplete?.invoke()
             }
@@ -229,18 +240,23 @@ class VoiceFriendController(
     fun stopSpeaking() {
         runOnMain {
             stopSpeakingInternal()
-            if (_voiceState.value == VoiceState.SPEAKING) {
-                _voiceState.value = VoiceState.IDLE
+            if (_continuousMode.value) {
+                scheduleRestartListening(sessionToken, POST_TTS_RESTART_DELAY_MS)
+            } else {
+                if (_voiceState.value == VoiceState.SPEAKING) {
+                    _voiceState.value = VoiceState.IDLE
+                }
+                abandonTransientAudioFocus()
             }
         }
     }
 
     fun stopVoice(speakGoodbye: Boolean = false) {
-        _continuousMode.value = false
-        _callStartedAtMs.value = null
-        _isMuted.value = false
-        fastCallVoiceMode = false
         runOnMain {
+            _continuousMode.value = false
+            _callStartedAtMs.value = null
+            _isMuted.value = false
+            fastCallVoiceMode = false
             sessionToken++
             recognizerAttemptId++
             val stopToken = sessionToken
@@ -258,10 +274,12 @@ class VoiceFriendController(
                     if (!_continuousMode.value && sessionToken == stopToken) {
                         _voiceState.value = VoiceState.IDLE
                         _statusNote.value = null
+                        abandonTransientAudioFocus()
                     }
                 }
             } else {
                 stopSpeakingInternal()
+                abandonTransientAudioFocus()
                 _voiceState.value = VoiceState.IDLE
                 _statusNote.value = null
             }
@@ -269,10 +287,12 @@ class VoiceFriendController(
     }
 
     fun release() {
-        _continuousMode.value = false
-        _callStartedAtMs.value = null
-        _isMuted.value = false
         runOnMain {
+            _continuousMode.value = false
+            _callStartedAtMs.value = null
+            _isMuted.value = false
+            fastCallVoiceMode = false
+            ttsFailed = false
             sessionToken++
             cancelScheduledRestart()
             transcriptJob?.cancel()
@@ -280,6 +300,7 @@ class VoiceFriendController(
             activeTranscriptHandler = null
             destroyRecognizer()
             stopSpeakingInternal()
+            abandonTransientAudioFocus()
             try {
                 textToSpeech?.shutdown()
             } catch (_: Throwable) {
@@ -310,6 +331,7 @@ class VoiceFriendController(
 
         cancelScheduledRestart()
         destroyRecognizer()
+        requestTransientAudioFocus()
         val myAttemptId = ++recognizerAttemptId
 
         try {
@@ -637,6 +659,8 @@ class VoiceFriendController(
     ) {
         cancelScheduledRestart()
         stopSpeakingInternal()
+        val mySpeechToken = ++speechToken
+        requestTransientAudioFocus()
 
         val spokenText = VoiceCommandHelper.sanitizeForSpeech(rawText)
         if (spokenText.isEmpty()) {
@@ -657,46 +681,54 @@ class VoiceFriendController(
                 _statusNote.value = "Speaking (ElevenLabs)..."
             }
             ttsSynthesisJob = controllerScope.launch {
-                val mp3Result = withContext(Dispatchers.IO) {
-                    val bytesResult = elevenLabsClient.synthesizeSpeechMp3(
-                        apiKey = settings.elevenLabsApiKey,
-                        voiceId = settings.elevenLabsVoiceId,
-                        text = spokenText,
-                        modelId = settings.elevenLabsModelId.ifBlank { "eleven_multilingual_v2" },
-                        useFastModel = fastCallVoiceMode
-                    )
-                    bytesResult.mapCatching { bytes ->
-                        val tempFile = File(
-                            appContext.cacheDir,
-                            "fp_tts_${System.currentTimeMillis()}.mp3"
+                var createdTempFile: File? = null
+                try {
+                    val mp3Result = withContext(Dispatchers.IO) {
+                        val bytesResult = elevenLabsClient.synthesizeSpeechMp3(
+                            apiKey = settings.elevenLabsApiKey,
+                            voiceId = settings.elevenLabsVoiceId,
+                            text = spokenText,
+                            modelId = settings.elevenLabsModelId.ifBlank { "eleven_multilingual_v2" },
+                            useFastModel = fastCallVoiceMode
                         )
-                        tempFile.writeBytes(bytes)
-                        tempFile
+                        bytesResult.mapCatching { bytes ->
+                            val tempFile = File(
+                                appContext.cacheDir,
+                                "fp_tts_${System.currentTimeMillis()}.mp3"
+                            )
+                            tempFile.writeBytes(bytes)
+                            createdTempFile = tempFile
+                            tempFile
+                        }
                     }
-                }
 
-                val file = mp3Result.getOrNull()
-                if (token != sessionToken) {
+                    val file = mp3Result.getOrNull()
+                    if (token != sessionToken || mySpeechToken != speechToken) {
+                        return@launch
+                    }
+
                     if (file != null) {
-                        runCatching { if (file.exists()) file.delete() }
+                        createdTempFile = null
+                        playMp3WithMediaPlayer(
+                            mp3File = file,
+                            rawText = rawText,
+                            spokenText = spokenText,
+                            token = token,
+                            mySpeechToken = mySpeechToken,
+                            onComplete = onComplete
+                        )
+                    } else {
+                        Log.w(
+                            TAG,
+                            "ElevenLabs synthesis failed; falling back to device TTS: ${mp3Result.exceptionOrNull()?.message}"
+                        )
+                        speakWithAndroidTts(rawText, spokenText, token, onComplete)
                     }
-                    return@launch
-                }
-
-                if (file != null) {
-                    playMp3WithMediaPlayer(
-                        mp3File = file,
-                        rawText = rawText,
-                        spokenText = spokenText,
-                        token = token,
-                        onComplete = onComplete
-                    )
-                } else {
-                    Log.w(
-                        TAG,
-                        "ElevenLabs synthesis failed; falling back to device TTS: ${mp3Result.exceptionOrNull()?.message}"
-                    )
-                    speakWithAndroidTts(rawText, spokenText, token, onComplete)
+                } finally {
+                    val leftover = createdTempFile
+                    if (leftover != null) {
+                        runCatching { if (leftover.exists()) leftover.delete() }
+                    }
                 }
             }
             return
@@ -742,6 +774,7 @@ class VoiceFriendController(
         rawText: String,
         spokenText: String,
         token: Long,
+        mySpeechToken: Long,
         onComplete: (() -> Unit)?
     ) {
         stopMediaPlayerAndTempFile()
@@ -762,7 +795,7 @@ class VoiceFriendController(
             val cb = activeMediaCompletion
             activeMediaCompletion = null
             _currentSpokenText.value = ""
-            if (token == sessionToken) {
+            if (token == sessionToken && mySpeechToken == speechToken) {
                 cb?.invoke()
             }
         }
@@ -776,7 +809,7 @@ class VoiceFriendController(
             )
             player.setDataSource(mp3File.absolutePath)
             player.setOnPreparedListener { preparedPlayer ->
-                if (finished || token != sessionToken) {
+                if (finished || token != sessionToken || mySpeechToken != speechToken) {
                     finishPlayback()
                     return@setOnPreparedListener
                 }
@@ -793,7 +826,7 @@ class VoiceFriendController(
                         if (mediaPlayer === player) mediaPlayer = null
                         releaseMediaPlayerAndFile(player, mp3File)
                         activeMediaCompletion = null
-                        if (token == sessionToken) {
+                        if (token == sessionToken && mySpeechToken == speechToken) {
                             speakWithAndroidTts(rawText, spokenText, token, onComplete)
                         }
                     }
@@ -810,7 +843,7 @@ class VoiceFriendController(
                         if (mediaPlayer === player) mediaPlayer = null
                         releaseMediaPlayerAndFile(player, mp3File)
                         activeMediaCompletion = null
-                        if (token == sessionToken) {
+                        if (token == sessionToken && mySpeechToken == speechToken) {
                             speakWithAndroidTts(rawText, spokenText, token, onComplete)
                         }
                     }
@@ -824,7 +857,7 @@ class VoiceFriendController(
             if (mediaPlayer === player) mediaPlayer = null
             releaseMediaPlayerAndFile(player, mp3File)
             activeMediaCompletion = null
-            if (token == sessionToken) {
+            if (token == sessionToken && mySpeechToken == speechToken) {
                 speakWithAndroidTts(rawText, spokenText, token, onComplete)
             }
         }
@@ -915,11 +948,42 @@ class VoiceFriendController(
     }
 
     private fun stopSpeakingInternal() {
+        speechToken++
         _currentSpokenText.value = ""
         ttsSynthesisJob?.cancel()
         ttsSynthesisJob = null
         stopMediaPlayerAndTempFile()
         stopTtsPlaybackOnly()
+    }
+
+    private fun requestTransientAudioFocus() {
+        val manager = audioManager ?: return
+        if (audioFocusRequest != null) return
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener { }
+                .build()
+            audioFocusRequest = req
+            manager.requestAudioFocus(req)
+        } catch (_: Throwable) {
+            // Safe no-op on OEM audio focus restrictions
+        }
+    }
+
+    private fun abandonTransientAudioFocus() {
+        val manager = audioManager ?: return
+        val req = audioFocusRequest ?: return
+        audioFocusRequest = null
+        try {
+            manager.abandonAudioFocusRequest(req)
+        } catch (_: Throwable) {
+            // Safe no-op
+        }
     }
 
     private fun stopMediaPlayerAndTempFile() {

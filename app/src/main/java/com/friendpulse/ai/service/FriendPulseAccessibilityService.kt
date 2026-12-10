@@ -101,12 +101,16 @@ class FriendPulseAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun clickByText(targetText: String): Boolean {
+    fun clickByText(
+        targetText: String,
+        excludeNode: AccessibilityNodeInfo? = null
+    ): Boolean {
         val query = targetText.trim()
         if (query.isEmpty()) return false
         val root = rootInActiveWindow ?: return false
 
         val matches = collectNodes(root) { node ->
+            if (excludeNode != null && node == excludeNode) return@collectNodes false
             val labelText = node.text?.toString()?.trim().orEmpty()
             val descText = node.contentDescription?.toString()?.trim().orEmpty()
             labelText.contains(query, ignoreCase = true) ||
@@ -114,25 +118,28 @@ class FriendPulseAccessibilityService : AccessibilityService() {
         }
         if (matches.isEmpty()) return false
 
-        val best = matches.sortedWith(
+        val sortedMatches = matches.sortedWith(
             compareByDescending<AccessibilityNodeInfo> { it.isVisibleToUser }
                 .thenByDescending {
                     val t = it.text?.toString()?.trim().orEmpty()
                     val d = it.contentDescription?.toString()?.trim().orEmpty()
                     t.equals(query, ignoreCase = true) || d.equals(query, ignoreCase = true)
                 }
-        ).first()
+        )
 
-        var clickable: AccessibilityNodeInfo? = best
-        var depth = 0
-        while (clickable != null && depth < 6) {
-            if (clickable.isClickable && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return true
+        for (candidate in sortedMatches) {
+            var clickable: AccessibilityNodeInfo? = candidate
+            var depth = 0
+            while (clickable != null && depth < 6) {
+                if (clickable.isClickable && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+                clickable = clickable.parent
+                depth++
             }
-            clickable = clickable.parent
-            depth++
         }
 
+        val best = sortedMatches.first()
         val bounds = Rect()
         best.getBoundsInScreen(bounds)
         if (bounds.isEmpty) return false
@@ -159,6 +166,9 @@ class FriendPulseAccessibilityService : AccessibilityService() {
             ?: findFirstNode(root) { it.isEditable }
             ?: return false
 
+        editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -173,7 +183,9 @@ class FriendPulseAccessibilityService : AccessibilityService() {
                 )
             }
             if (!submitted) {
-                submitted = clickByText("Search") || clickByText("Send") || clickByText("Go")
+                submitted = clickByText("Search", editableNode) ||
+                    clickByText("Send", editableNode) ||
+                    clickByText("Go", editableNode)
             }
         }
         return true

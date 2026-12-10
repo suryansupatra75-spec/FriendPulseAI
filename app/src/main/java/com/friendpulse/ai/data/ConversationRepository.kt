@@ -73,9 +73,12 @@ import com.friendpulse.ai.model.ChatMessage
 import com.friendpulse.ai.model.ConnectedApp
 import com.friendpulse.ai.model.ContactReplyMode
 import com.friendpulse.ai.model.ConversationThread
+import com.friendpulse.ai.model.EmojiLevel
 import com.friendpulse.ai.model.FollowUpReminder
 import com.friendpulse.ai.model.FriendChatEntry
 import com.friendpulse.ai.model.PendingDraft
+import com.friendpulse.ai.model.ReplyLanguageMode
+import com.friendpulse.ai.model.ReplyLength
 import com.friendpulse.ai.model.ReplyReportItem
 import com.friendpulse.ai.model.ReplyStyle
 import com.friendpulse.ai.model.VoiceMacro
@@ -784,6 +787,7 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                         if (thread.contactNotes.isNotBlank() ||
                             thread.isVip ||
                             thread.isBlocked ||
+                            thread.replyMode != ContactReplyMode.DEFAULT ||
                             thread.preferredStyle != null ||
                             !thread.assignedAgentId.isNullOrBlank()
                         ) {
@@ -843,6 +847,7 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                         put("contactNotes", thread.contactNotes)
                         put("isVip", thread.isVip)
                         put("isBlocked", thread.isBlocked)
+                        put("replyMode", thread.replyMode.name)
                         put("preferredStyle", thread.preferredStyle?.name ?: JSONObject.NULL)
                         put("assignedAgentId", thread.assignedAgentId ?: JSONObject.NULL)
                     })
@@ -862,7 +867,10 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
         return root.toString(2)
     }
 
-    fun importBackupJson(jsonText: String): Result<Int> {
+    fun importBackupJson(
+        jsonText: String,
+        settingsStore: SettingsStore? = null
+    ): Result<Int> {
         val trimmed = jsonText.trim()
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("Backup JSON is empty"))
@@ -874,6 +882,47 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                 val db = dbHelper.writableDatabase
                 db.beginTransaction()
                 try {
+                    val prefsObj = root.optJSONObject("preferences")
+                    if (prefsObj != null && settingsStore != null) {
+                        settingsStore.updateSettings { current ->
+                            current.copy(
+                                userDisplayName = prefsObj.optString(
+                                    "userDisplayName",
+                                    current.userDisplayName
+                                ).ifBlank { current.userDisplayName },
+                                defaultStyle = ReplyStyle.fromName(
+                                    prefsObj.optString("defaultStyle", current.defaultStyle.name),
+                                    current.defaultStyle
+                                ),
+                                replyLength = ReplyLength.fromName(
+                                    prefsObj.optString("replyLength", current.replyLength.name),
+                                    current.replyLength
+                                ),
+                                emojiLevel = EmojiLevel.fromName(
+                                    prefsObj.optString("emojiLevel", current.emojiLevel.name),
+                                    current.emojiLevel
+                                ),
+                                replyLanguageMode = ReplyLanguageMode.fromName(
+                                    prefsObj.optString(
+                                        "replyLanguageMode",
+                                        current.replyLanguageMode.name
+                                    ),
+                                    current.replyLanguageMode
+                                ),
+                                vipOnlyMode = prefsObj.optBoolean("vipOnlyMode", current.vipOnlyMode),
+                                otpShieldEnabled = prefsObj.optBoolean(
+                                    "otpShieldEnabled",
+                                    current.otpShieldEnabled
+                                ),
+                                batchDelaySeconds = prefsObj.optInt(
+                                    "batchDelaySeconds",
+                                    current.batchDelaySeconds
+                                )
+                            )
+                        }
+                        restoredCount++
+                    }
+
                     val agentsArray = root.optJSONArray("customAgents")
                     if (agentsArray != null) {
                         for (i in 0 until agentsArray.length()) {
@@ -925,6 +974,9 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                             val notes = obj.optString("contactNotes", "").trim()
                             val isVip = obj.optBoolean("isVip", false)
                             val isBlocked = obj.optBoolean("isBlocked", false)
+                            val replyMode = ContactReplyMode.fromName(
+                                obj.optString("replyMode", ContactReplyMode.DEFAULT.name)
+                            )
                             val prefStyleRaw = if (obj.isNull("preferredStyle")) {
                                 null
                             } else {
@@ -942,6 +994,7 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                                     contactNotes = notes,
                                     isVip = isVip,
                                     isBlocked = isBlocked,
+                                    replyMode = replyMode,
                                     preferredStyle = prefStyleRaw?.let { ReplyStyle.fromName(it) }
                                         ?: existing.preferredStyle,
                                     assignedAgentId = assignedAgent ?: existing.assignedAgentId
@@ -969,7 +1022,8 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
                                     assignedAgentId = assignedAgent,
                                     contactNotes = notes,
                                     isVip = isVip,
-                                    isBlocked = isBlocked
+                                    isBlocked = isBlocked,
+                                    replyMode = replyMode
                                 )
                                 db.insertOrThrow(TABLE_THREADS, null, threadToContentValues(newThread))
                                 restoredCount++
@@ -1269,27 +1323,11 @@ class ConversationRepository(private val dbHelper: DatabaseHelper) {
     }
 
     /**
-     * Updates an existing thread in place or inserts a new one without triggering CASCADE delete,
-     * preserving saved contactNotes, VIP, and blocked flags unless explicitly set.
+     * Updates an existing thread in place or inserts a new one without triggering CASCADE delete.
      */
     private fun upsertThreadLocked(db: SQLiteDatabase, thread: ConversationThread) {
-        val existing = getThreadLocked(db, thread.id)
-        val merged = if (existing == null) {
-            thread
-        } else {
-            thread.copy(
-                contactNotes = thread.contactNotes.ifBlank { existing.contactNotes },
-                isVip = thread.isVip || existing.isVip,
-                isBlocked = thread.isBlocked || existing.isBlocked,
-                replyMode = if (thread.replyMode != ContactReplyMode.DEFAULT) {
-                    thread.replyMode
-                } else {
-                    existing.replyMode
-                }
-            )
-        }
-        val values = threadToContentValues(merged)
-        val updated = db.update(TABLE_THREADS, values, "$COL_ID = ?", arrayOf(merged.id))
+        val values = threadToContentValues(thread)
+        val updated = db.update(TABLE_THREADS, values, "$COL_ID = ?", arrayOf(thread.id))
         if (updated == 0) {
             db.insertOrThrow(TABLE_THREADS, null, values)
         }

@@ -110,12 +110,26 @@ class CuteOrbView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        startOrbAnimation()
+        if (isShown) startOrbAnimation()
     }
 
     override fun onDetachedFromWindow() {
         stopOrbAnimation()
         super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (isShown && isAttachedToWindow) startOrbAnimation() else stopOrbAnimation()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE && isShown && isAttachedToWindow) {
+            startOrbAnimation()
+        } else {
+            stopOrbAnimation()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

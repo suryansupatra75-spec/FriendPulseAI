@@ -69,10 +69,10 @@ class AutoFriendNotificationService : NotificationListenerService() {
         val extracted = extractMessagePayload(notification, sbn.postTime) ?: return
         val sbnKey = sbn.key.orEmpty()
         val postTime = sbn.postTime
-        val wakeLock = acquireShortWakeLock()
 
         try {
             serviceScope.launch {
+                val wakeLock = acquireShortWakeLock()
                 try {
                     val app = applicationContext as? FriendPulseApp ?: return@launch
                     val container = app.container
@@ -134,7 +134,6 @@ class AutoFriendNotificationService : NotificationListenerService() {
                 }
             }
         } catch (t: Throwable) {
-            releaseWakeLock(wakeLock)
             Log.e(TAG, "Failed to dispatch notification coroutine for $pkg", t)
         }
     }

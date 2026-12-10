@@ -222,7 +222,9 @@ object PromptBuilder {
             if (contactNotes.isNotEmpty()) {
                 appendLine("CONTACT MEMORY NOTES: $contactNotes")
             }
-            if (settings.quickStatusMode != QuickStatusMode.NONE) {
+            val isQuickStatusActive = settings.quickStatusMode != QuickStatusMode.NONE &&
+                (settings.quickStatusExpiresAtMs == 0L || System.currentTimeMillis() < settings.quickStatusExpiresAtMs)
+            if (isQuickStatusActive) {
                 appendLine(
                     "CURRENT USER STATUS (${settings.quickStatusMode.emoji} ${settings.quickStatusMode.label}): " +
                         settings.quickStatusMode.autoReplyNote

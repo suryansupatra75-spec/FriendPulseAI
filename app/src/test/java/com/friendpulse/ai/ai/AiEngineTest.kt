@@ -932,4 +932,67 @@ class AiEngineTest {
         assertTrue(systemPrompt.contains(ReplyLength.SHORT.directive))
         assertTrue(systemPrompt.contains(EmojiLevel.NONE.directive))
     }
+
+    @Test
+    fun errorHuntRegressions_parsersOtpExpiryAndHindiGreeting() {
+        // 1. ScreenActionParser trailing punctuation
+        assertEquals(
+            ScreenCommand.SearchInApp(appQuery = "YouTube", searchQuery = "lofi music"),
+            ScreenActionParser.parse("search lofi music on YouTube?")
+        )
+        assertEquals(
+            ScreenCommand.OpenApp("YouTube"),
+            ScreenActionParser.parse("YouTube kholo!")
+        )
+
+        // 2. SpecialFeaturesAnalyzer word-boundary OTP guard (no false positives on substrings)
+        assertFalse(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("Going shopping at 2026"))
+        assertFalse(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("Typing 1234 lines today"))
+        assertFalse(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("My zipcode is 560001"))
+        assertFalse(SpecialFeaturesAnalyzer.isSensitiveOtpOrBankMessage("Sent a postcard in 2025"))
+
+        // 3. PromptBuilder expired QuickStatusMode should not inject autoReplyNote
+        val expiredSettings = AppSettings(
+            userDisplayName = "Surya",
+            quickStatusMode = QuickStatusMode.DRIVING,
+            quickStatusExpiresAtMs = 1_000L
+        )
+        val expiredPrompt = PromptBuilder.buildAutoReplySystemPrompt(
+            settings = expiredSettings,
+            agent = buddyAgent(),
+            effectiveStyle = ReplyStyle.FRIEND,
+            thread = ConversationThread("t1", "com.whatsapp", "WhatsApp", "Maya"),
+            incomingText = "Hey!",
+            history = emptyList()
+        )
+        assertFalse(expiredPrompt.contains(QuickStatusMode.DRIVING.autoReplyNote))
+
+        // 4. OfflineFriendBrain Hindi greeting & referencedHistory language fallback
+        val hindiGreeting = OfflineFriendBrain.generateFriendChatReply(
+            userMessage = "नमस्ते",
+            agent = buddyAgent(),
+            history = emptyList(),
+            referencedThread = null,
+            referencedHistory = emptyList(),
+            userDisplayName = "Surya"
+        )
+        assertEquals(DetectedLanguage.HINDI_DEVANAGARI, MessageAnalyzer.detectLanguage(hindiGreeting))
+
+        val hinglishThread = ConversationThread("t_hi", "com.whatsapp", "WhatsApp", "Rohan")
+        val hinglishReply = OfflineFriendBrain.generateFriendChatReply(
+            userMessage = "ok?",
+            agent = buddyAgent(),
+            history = emptyList(),
+            referencedThread = hinglishThread,
+            referencedHistory = listOf(
+                ChatMessage(threadId = "t_hi", senderName = "Rohan", isIncoming = true, text = "Kal milte hai bhai")
+            ),
+            userDisplayName = "Surya"
+        )
+        assertEquals(DetectedLanguage.HINGLISH, MessageAnalyzer.detectLanguage(hinglishReply))
+
+        // 5. DirectReplyParser rejects indefinite/negation pronouns
+        assertNull(DirectReplyParser.parseDirectReply("kisi ko mat bolo ki main ghar pe hu"))
+        assertNull(DirectReplyParser.parseDirectReply("sab ko bolo ki kal milte hai"))
+    }
 }

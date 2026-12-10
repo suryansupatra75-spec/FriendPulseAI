@@ -32,7 +32,8 @@ object DirectReplyParser {
     )
 
     private val SELF_TARGET_TOKENS = setOf(
-        "me", "myself", "us", "mujh", "mujhe", "hum", "hume", "khud"
+        "me", "myself", "us", "mujh", "mujhe", "hum", "hume", "khud",
+        "kisi", "sab", "sabko", "mat", "kuch", "koi", "kisiko"
     )
 
     private val THAT_SAYING_REGEX = Regex(

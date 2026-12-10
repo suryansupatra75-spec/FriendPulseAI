@@ -24,11 +24,9 @@ object SpecialFeaturesAnalyzer {
         "account ending"
     )
 
-    private val AUTH_OR_BANK_KEYWORDS = listOf(
-        "code", "pin", "passcode", "login", "sign in", "signin", "verify",
-        "bank", "card", "a/c", "acct", "upi", "txn", "transaction",
-        "hdfc", "sbi", "icici", "axis", "kotak", "paytm", "gpay", "phonepe",
-        "rs.", "inr", "usd"
+    private val AUTH_OR_BANK_KEYWORD_REGEX = Regex(
+        """\b(?:code|pin|passcode|login|sign\s*in|signin|verify|bank|card|a/c|acct|upi|txn|transaction|hdfc|sbi|icici|axis|kotak|paytm|gpay|phonepe|rs\.?|inr|usd)\b""",
+        RegexOption.IGNORE_CASE
     )
 
     private val FOLLOW_UP_PHRASES = listOf(
@@ -117,7 +115,7 @@ object SpecialFeaturesAnalyzer {
         if (SENSITIVE_PHRASES.any { lower.contains(it) }) return true
 
         val hasNumericCode = NUMERIC_CODE_REGEX.containsMatchIn(lower)
-        if (hasNumericCode && AUTH_OR_BANK_KEYWORDS.any { lower.contains(it) }) {
+        if (hasNumericCode && AUTH_OR_BANK_KEYWORD_REGEX.containsMatchIn(lower)) {
             return true
         }
         return false
