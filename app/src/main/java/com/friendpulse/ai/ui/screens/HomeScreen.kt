@@ -1170,7 +1170,6 @@ private fun FloatingAiOverlayCard(
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickStatusModesCard(
     activeMode: QuickStatusMode,
